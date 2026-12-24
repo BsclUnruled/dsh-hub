@@ -850,6 +850,12 @@ class DshWebActivity : ComponentActivity() {
     val js =
         """
         (function(){
+          if (!document.getElementById('dsh-ext-actions-style')) {
+            var st = document.createElement('style');
+            st.id = 'dsh-ext-actions-style';
+            st.textContent = '[class*="externalActions"]{display:flex!important;align-items:center}';
+            (document.head || document.documentElement).appendChild(st);
+          }
           if (window.__dshDlHookInstalled) return;
           window.__dshDlHookInstalled = true;
           function nativeDl() {
@@ -976,22 +982,48 @@ class DshWebActivity : ComponentActivity() {
     runOnUiThread { toast(if (hintClean != null) "开始下载：$hintClean" else "开始下载，完成后会通知你") }
     Thread {
       var temp: File? = null
+      var activeConn: HttpURLConnection? = null
       try {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        conn.connectTimeout = 20000
-        conn.readTimeout = 60000
-        val cookie = CookieManager.getInstance().getCookie(url)
-        if (!cookie.isNullOrBlank()) conn.setRequestProperty("Cookie", cookie)
-        if (!userAgent.isNullOrBlank()) conn.setRequestProperty("User-Agent", userAgent)
-        conn.setRequestProperty("Accept", "*/*")
-        conn.connect()
+        var currentUrl = url
+        lateinit var conn: HttpURLConnection
+        var hops = 0
+        while (true) {
+          val c = URL(currentUrl).openConnection() as HttpURLConnection
+          c.instanceFollowRedirects = false
+          c.connectTimeout = 20000
+          c.readTimeout = 60000
+          c.setRequestProperty("Connection", "close")
+          val cookie = CookieManager.getInstance().getCookie(currentUrl)
+          if (!cookie.isNullOrBlank()) c.setRequestProperty("Cookie", cookie)
+          if (!userAgent.isNullOrBlank()) c.setRequestProperty("User-Agent", userAgent)
+          c.setRequestProperty("Accept", "*/*")
+          try {
+            c.connect()
+          } catch (ce: java.net.SocketTimeoutException) {
+            try { c.disconnect() } catch (_: Exception) {}
+            val u = Uri.parse(currentUrl)
+            throw Exception("连接超时：${u.host}:${u.port} 20秒内未响应")
+          }
+          val code = c.responseCode
+          if (code in 301..303 || code == 307 || code == 308) {
+            val loc = c.getHeaderField("Location")
+            c.disconnect()
+            if (loc.isNullOrBlank() || hops >= 8) throw Exception("重定向异常 (HTTP $code)")
+            currentUrl = try { URL(URL(currentUrl), loc).toString() } catch (_: Exception) { throw Exception("无法解析跳转地址") }
+            hops++
+            continue
+          }
+          conn = c
+          break
+        }
+        activeConn = conn
         val code = conn.responseCode
         if (code !in 200..299) {
           conn.disconnect()
+          activeConn = null
           throw Exception("HTTP $code")
         }
-        val finalUrl = try { conn.url?.toString() ?: url } catch (_: Exception) { url }
+        val finalUrl = try { conn.url?.toString() ?: currentUrl } catch (_: Exception) { currentUrl }
         val respCd = conn.getHeaderField("Content-Disposition")
         val respMime = conn.contentType
         val finalName =
@@ -1032,8 +1064,10 @@ class DshWebActivity : ComponentActivity() {
         }
       } catch (e: Exception) {
         Log.w("DshWebActivity", "http download failed", e)
+        try { activeConn?.disconnect() } catch (_: Exception) {}
         try { temp?.delete() } catch (_: Exception) {}
-        runOnUiThread { toast("下载失败：${e.message}") }
+        val msg = if (e is java.net.SocketTimeoutException) "读取响应超时：60秒未收到完整数据" else (e.message ?: e.toString())
+        runOnUiThread { toast("下载失败：$msg") }
       }
     }.start()
   }
