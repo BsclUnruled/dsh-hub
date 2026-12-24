@@ -1,186 +1,39 @@
-# Tailscale Android Client
+# DSH Hub
 
-https://tailscale.com
+DSH Hub 是一个社区维护的非官方 Android 客户端与配套插件仓库，包含：
+- **DSH Hub Android App**（本仓库根目录与 `android/`）：基于 Tailscale Android 客户端源码（`tailscale-android`）修改而来，内置 libtailscale VPN、DSH 全屏 WebView、扫码 token 登录、分阶段连接探测与登录到期本地提醒。Release 标签形如 `build-<run_number>`。
+- **dsh-mobile-qr-login 插件**（[`dsh-mobile-qr-login/`](./dsh-mobile-qr-login/)）：独立的 DSH 插件，提供登录二维码卡片与内置 Tailscale 反向代理，单独以标签 `plugin-*` 发布。
 
-Private WireGuard® networks made easy
+> **非官方声明 / Non-affiliation**
+> 本项目是独立的社区修改版，**与 Tailscale Inc. 无隶属、赞助、背书或官方支持关系**。Tailscale 是 Tailscale Inc. 的注册商标（用于描述网络兼容性与上游组件归属）；WireGuard 是 Jason A. Donenfeld 的注册商标。Tailscale 官方客户端请从 [Tailscale 官网](https://tailscale.com) 获取。
+> 本项目的 Bug 与问题请提交到本仓库的 [Issues](https://github.com/BsclUnruled/dsh-hub/issues)，请勿向 Tailscale 官方 issue 追踪器提交与本改版相关的问题。
 
-## Overview
+## 下载与构建
 
-This repository contains the open source Tailscale Android client.
+### Android APK
+- 从本仓库 [Releases](https://github.com/BsclUnruled/dsh-hub/releases)（`build-*`）下载 `DSH-hub.apk` 及 `.sha256` 校验文件。
+- GitHub Actions 工作流 `.github/workflows/build-dsh-app.yml` 会在 `main` 有安卓相关变更时自动构建并用固定签名证书签名（`dsh-mobile-qr-login/**` 子目录的改动已通过 `paths-ignore` 排除，不会触发 APK 构建；也可在 Actions 页面手动 `Run workflow`）。
+- 应用包名为 `com.dshhub.app`（与官方 `com.tailscale.ipn` 不同），界面内产品标签为 `DSH` / `DSH Hub`。
 
-## Using
-
-#### Tailscale Packages
-
-The latest stable release APK can be obtained from the [Tailscale Packages Stable Track](https://pkgs.tailscale.com/stable/#android).
-
-Unstable releases can be obtained from the [Tailscale Packages Unstable Track](https://pkgs.tailscale.com/unstable/#android).
-
-These APKs include all supported platforms and architectures.  For installing compact APKs, Android TV, or if you want automatic updates, visit the [Google Play Store](https://play.google.com/store/apps/details?id=com.tailscale.ipn).
-
-#### Google Playstore
-
-[<img src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png"
-     alt="Get it on Google Play"
-     height="80">](https://play.google.com/store/apps/details?id=com.tailscale.ipn)
-
-Help us test new features and bug-fixes before they ship to all users! A [beta testing track](https://play.google.com/apps/testing/com.tailscale.ipn) is available on the Play Store. 
-
-#### Amazon Appstore
-
-The app can be downloaded from the [Amazon Appstore](https://www.amazon.com/dp/B0D38TRB3N) for Amazon Fire tablets and Fire TV devices.
-
-#### F-Droid
-
-The [F-Droid](https://f-droid.org/packages/com.tailscale.ipn/) project builds the source code in this repository and maintains independently-built APKs. Note that F-Droid builds are not released, updated, or verified by the Tailscale team.
-
-## Preparing a build environment
-
-There are several options for setting up a build environment. The Android Studio
-path is the most useful path for longer term development.
-
-In all cases you will need:
-
-- Go runtime
-- Android SDK
-- Android SDK components (`make androidsdk` will install them)
-
-### Android Studio
-
-1. Install a Go runtime (https://go.dev/dl/).
-2. Install Android Studio (https://developer.android.com/studio).
-3. Start Android Studio, from the Welcome screen select "More Actions" and "SDK Manager".
-4. In the SDK manager, select the "SDK Tools" tab and install the "Android SDK Command-line Tools (latest)".
-3. Run `make androidsdk` to install the necessary SDK components.
-
-If you would prefer to avoid Android Studio, you can also install an Android
-SDK. The makefile detects common paths, so `sudo apt install android-sdk` is
-sufficient on Debian / Ubuntu systems. To use an Android SDK installed in a
-non-standard location, set the `ANDROID_SDK_ROOT` environment variable to the
-path to the SDK.
-
-If you installed Android Studio the tools may not be in your path. To get the
-correct tool path, run `make androidpath` and export the provided path in your
-shell.
-
-#### Code Formatting
-
-The ktmft plugin on the default setting should be used to autoformat all Java, Kotlin
-and XML files in Android Studio.  Enable "Format on Save".
-
-### Docker
-
-If you wish to avoid installing software on your host system, a Docker based development strategy is available, you can build and start a shell with:
-
+### 本地构建
+需要 Go、Android SDK / NDK（与 CI 对齐的版本见 workflow 文件）和 JDK 21：
 ```sh
-make docker-shell
+make version libtailscale GOMOBILE_TARGET=android/arm64 NDK_ROOT="$ANDROID_HOME/ndk/23.1.7779620"
+cd android && ./gradlew assembleDebug --no-daemon
 ```
+原版上游构建说明可参考上游仓库：[tailscale/tailscale-android](https://github.com/tailscale/tailscale-android)。
 
-Several other makefile recipes are available for setting up the proper build environment and running builds.
+## dsh-mobile-qr-login 插件
 
-Note that the docker makefile recipes s will preserve the image and remove container on completion.
-If changes are made to the build environment or toolchain, cached docker images may need to be rebuilt.
-The docker build image name is parameterized in the makefile and changing it provides a simple means to do this.
+- 说明与安装：[dsh-mobile-qr-login/README.md](./dsh-mobile-qr-login/README.md)
+- 交给其他电脑 Agent 的自动配置文档：[AGENT-TAILSCALE-SETUP.md](./dsh-mobile-qr-login/AGENT-TAILSCALE-SETUP.md)
+- 最新插件 Release：[`plugin-v0.2.0`](https://github.com/BsclUnruled/dsh-hub/releases/tag/plugin-v0.2.0)
 
-### Nix
+## 开源许可证与第三方归属
 
-If you have Nix 2.4 or later installed, a Nix development environment can
-be set up with:
+本项目尊重并保留所有上游版权与许可证声明：
 
-```sh
-alias nix='nix --extra-experimental-features "nix-command flakes"'
-nix develop
-```
-
-The flake provides host tools such as Java, `make`, `curl`, and `git`, and
-points the build at a repo-local Android SDK in `./android-sdk`. The SDK
-directory is ignored by Git and is reused across builds.
-
-On first use, install the Android SDK components:
-
-```sh
-make androidsdk
-```
-
-Then build normally:
-
-```sh
-make tailscale-debug
-```
-
-The debug APK is written to `./tailscale-debug.apk`.
-
-For one-shot commands without entering an interactive shell:
-
-```sh
-nix develop --command make androidsdk
-nix develop --command make tailscale-debug
-```
-
-For faster Kotlin-only iteration while avoiding the `gomobile bind` step:
-
-```sh
-nix develop --command bash -lc 'cd android && ./gradlew ktfmtCheck compileDebugKotlin'
-```
-
-  ## Integration tests
-    
-  In GitHub Actions, integration tests run automatically for pull requests that change relevant Android, Go, or build/test infrastructure code. They can also be triggered by adding the run-integration-test label to a pull request or manually through the Integration Test workflow. The UI smoke test runs as its own Smoke Test check on every pull request, and both checks also run three times a night on main.
-
-## Building
-
-```sh
-make apk
-make install
-```
-
-## Building a release
-
-Use `make tag_release` to stamp the Play Store version code, update the version
-name, and tag the current commit. The version code is derived from wall-clock
-time (minutes since the Unix epoch) at release time and committed into
-`android/build.gradle`, so it increases monotonically across all builds and
-branches while staying fixed for any given commit.
-
-We only guarantee to support the latest Go release and any Go beta or
-release candidate builds (currently Go 1.14) in module mode. It might
-work in earlier Go versions or in GOPATH mode, but we're making no
-effort to keep those working.
-
-## Developing on a Fire Stick TV
-
-On the Fire Stick:
-
-* Settings > My Fire TV > Developer Options > ADB Debugging > ON
-
-Then some useful commands:
-```
-adb connect 10.2.200.213:5555
-adb install -r tailscale-fdroid.apk
-adb shell am start -n com.tailscale.ipn/com.tailscale.ipn.MainActivity
-adb shell pm uninstall com.tailscale.ipn
-```
-
-## Bugs
-
-Please file any issues about this code or the hosted service on
-[the tailscale issue tracker](https://github.com/tailscale/tailscale/issues).
-
-## Contributing
-
-`under_construction.gif`
-
-PRs welcome, but we are still working out our contribution process and
-tooling.
-
-We require [Developer Certificate of
-Origin](https://en.wikipedia.org/wiki/Developer_Certificate_of_Origin)
-`Signed-off-by` lines in commits.
-
-## About Us
-
-We are [Tailscale](https://tailscale.com). See
-https://tailscale.com/company for more about us and what we're
-building.
-
-WireGuard is a registered trademark of Jason A. Donenfeld.
+1. **Android / Go 代码（基于上游 Tailscale Android 修改的部分）**：
+   适用根目录 [`LICENSE`](./LICENSE) 中的 **BSD 3-Clause License**（原文 `Copyright (c) 2020 Tailscale & AUTHORS. All rights reserved.` 完整保留，不修改、不删除），上游 [`PATENTS`](./PATENTS) 专利声明一并保留。BSD 第 3 条规定，未经 Tailscale Inc. 事先书面许可，不得使用 Tailscale Inc. 或其贡献者名称对本衍生产品进行背书或推广——本项目已通过界面标签、README 与 About 页明确标注为独立非官方版本。
+2. **`dsh-mobile-qr-login/` 子目录插件**：
+   为独立编写的代码（不复制 Tailscale 源码，仅通过调用公开 CLI `tailscale ip -4` 与标准 HTTP/TCP 代理协议工作），以 **MIT License** 发布，见 [`dsh-mobile-qr-login/LICENSE`](./dsh-mobile-qr-login/LICENSE)。其中浏览器端二维码生成算法改编自 MIT 许可的 Nayuki QR Code generator，相关版权声明已收录于该子目录的 `LICENSE` 文件中。

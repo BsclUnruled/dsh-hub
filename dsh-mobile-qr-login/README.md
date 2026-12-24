@@ -57,6 +57,8 @@ dsh plugin --profile web remove dsh-mobile-qr-login
 
 并重启对应 DSH 实例即可。
 
-## 许可证
+## 许可证与第三方 / 商标声明
 
-MIT（二维码编码算法参考并内嵌自 MIT 许可的 Nayuki QR Code generator）。
+- 本插件代码以 **MIT License** 发布（见 [`LICENSE`](./LICENSE)）。
+- 浏览器端二维码编码算法改编自 MIT 许可的 Nayuki QR Code generator（https://www.nayuki.io/page/qr-code-generator-library），其版权与 MIT 许可全文已一并收录在 `LICENSE` 的 Third-Party Notices 部分。
+- **Tailscale 相关声明**：本插件为独立编写的第三方插件，不包含 Tailscale 的源码（仅调用公开命令行 `tailscale ip -4` 获取地址并使用标准 HTTP/TCP 协议转发），与 Tailscale Inc. 无隶属、赞助或背书关系。Tailscale 是 Tailscale Inc. 的注册商标。

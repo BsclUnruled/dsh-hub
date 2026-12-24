@@ -15,7 +15,8 @@
     "client.js",
     "cordis.patch.yml",
     "README.md",
-    "AGENT-TAILSCALE-SETUP.md"
+    "AGENT-TAILSCALE-SETUP.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
