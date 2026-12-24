@@ -29,6 +29,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.net.NetworkInterface
@@ -72,12 +74,23 @@ class DshWebActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    window.statusBarColor = Color.BLACK
-    window.navigationBarColor = Color.BLACK
+    window.statusBarColor = Color.parseColor("#0B1220")
+    window.navigationBarColor = Color.parseColor("#0B1220")
+    window.decorView.systemUiVisibility = 0
     prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     root = FrameLayout(this)
+    root.setBackgroundColor(Color.parseColor("#0B1220"))
     setContentView(root)
+
+    // targetSdk 35+ 默认强制 edge-to-edge：给根布局留出系统状态栏与底部导航栏区域，
+    // 防止 WebView 内容画到顶部时间/状态图标下面。
+    ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      insets
+    }
+    ViewCompat.requestApplyInsets(root)
 
     setupWebView()
     onBackPressedDispatcher.addCallback(
@@ -174,7 +187,7 @@ class DshWebActivity : ComponentActivity() {
     status.setPadding(0, dp(18), 0, dp(28))
 
     val hint = TextView(this)
-    hint.text = "1 秒后自动进入 · 点击此页进入管理 / 扫码登录"
+    hint.text = "已登录时 1 秒后自动进入 · 未登录或点击此处进入管理 / 扫码登录"
     hint.textSize = 13f
     hint.setTextColor(Color.parseColor("#64748B"))
     hint.gravity = Gravity.CENTER
@@ -185,7 +198,11 @@ class DshWebActivity : ComponentActivity() {
 
     container.setOnClickListener { if (state == STATE_SPLASH) showNativePage() }
 
-    val r = Runnable { if (state == STATE_SPLASH) enterWeb(null) }
+    val r = Runnable {
+      if (state == STATE_SPLASH) {
+        if (hasValidCookie()) enterWeb(null) else showNativePage()
+      }
+    }
     splashRunnable = r
     handler.postDelayed(r, 1000)
 
@@ -476,6 +493,19 @@ class DshWebActivity : ComponentActivity() {
         }
     cookieRunnable = cr
     handler.postDelayed(cr, 5000)
+  }
+
+  private fun hasValidCookie(): Boolean {
+    try {
+      val raw = CookieManager.getInstance().getCookie("${serverBase()}/")
+      if (raw.isNullOrBlank()) return false
+      val issued = prefs.getLong(KEY_COOKIE_ISSUED_AT, 0L)
+      if (issued <= 0L) return false
+      // 默认 Cookie 寿命 30 天，预留 1 天安全余量；超过 29 天一律进原生页扫码，绝不硬连
+      return System.currentTimeMillis() - issued < 29L * 24 * 60 * 60 * 1000L
+    } catch (_: Exception) {
+      return false
+    }
   }
 
   private fun checkCookieState() {
