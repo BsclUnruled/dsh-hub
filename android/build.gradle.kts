@@ -33,6 +33,8 @@ android {
         "USE_GOOGLE_DNS_FALLBACK",
         getLocalProperty("tailscale.useGoogleDnsFallback", "true"),
     )
+    val defaultDshUrl = (System.getenv("DEFAULT_DSH_URL") ?: "http://100.64.0.1:3081").replace("\"", "")
+    buildConfigField("String", "DEFAULT_DSH_SERVER", "\"$defaultDshUrl\"")
   }
 
   compileOptions {

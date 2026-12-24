@@ -64,6 +64,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: dshhub
           KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          DEFAULT_DSH_URL: ${{ secrets.DSH_DEFAULT_URL }}
         run: |
           cd android
           ./gradlew assembleDebug --no-daemon

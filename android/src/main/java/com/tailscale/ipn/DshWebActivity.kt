@@ -23,6 +23,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -33,7 +34,11 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
+import java.net.URL
 import java.security.MessageDigest
 
 class DshWebActivity : ComponentActivity() {
@@ -42,7 +47,7 @@ class DshWebActivity : ComponentActivity() {
     const val KEY_SERVER_BASE = "server_base"
     const val KEY_COOKIE_HASH = "cookie_hash"
     const val KEY_COOKIE_ISSUED_AT = "cookie_issued_at"
-    const val DEFAULT_SERVER_BASE = "http://100.127.125.123:3081"
+    val DEFAULT_SERVER_BASE: String get() = BuildConfig.DEFAULT_DSH_SERVER
     private const val STATE_SPLASH = 0
     private const val STATE_NATIVE = 1
     private const val STATE_WEB = 2
@@ -61,6 +66,11 @@ class DshWebActivity : ComponentActivity() {
   private var splashRunnable: Runnable? = null
   private var cookieRunnable: Runnable? = null
   private var vpnRunnable: Runnable? = null
+  private var splashProgress: ProgressBar? = null
+  private var splashStatusText: TextView? = null
+  private var nativeProgress: ProgressBar? = null
+  private var netProbeText: TextView? = null
+  private var probeGen = 0
 
   private val scanLauncher =
       registerForActivityResult(ScanContract()) { result ->
@@ -127,6 +137,7 @@ class DshWebActivity : ComponentActivity() {
     splashRunnable?.let { handler.removeCallbacks(it) }
     cookieRunnable?.let { handler.removeCallbacks(it) }
     vpnRunnable?.let { handler.removeCallbacks(it) }
+    probeGen++
     root.removeAllViews()
   }
 
@@ -179,34 +190,195 @@ class DshWebActivity : ComponentActivity() {
     title.setTextColor(Color.WHITE)
     title.gravity = Gravity.CENTER
 
+    val bar = ProgressBar(this, null, android.R.style.Widget_ProgressBar_Horizontal)
+    bar.max = 100
+    bar.progress = 10
+    bar.progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#3B82F6"))
+    val blp = LinearLayout.LayoutParams(dp(260), dp(8))
+    blp.setMargins(0, dp(26), 0, dp(16))
+    bar.layoutParams = blp
+
     val status = TextView(this)
-    status.text = "正在准备本地隧道与连接…"
-    status.textSize = 16f
+    status.text = "阶段 1/3 · 正在检查内置 Tailscale VPN…"
+    status.textSize = 14f
     status.setTextColor(Color.parseColor("#94A3B8"))
     status.gravity = Gravity.CENTER
-    status.setPadding(0, dp(18), 0, dp(28))
+    status.setPadding(dp(8), dp(8), dp(8), dp(14))
+    splashProgress = bar
+    splashStatusText = status
 
     val hint = TextView(this)
-    hint.text = "已登录时 1 秒后自动进入 · 未登录或点击此处进入管理 / 扫码登录"
-    hint.textSize = 13f
+    hint.text = "已登录且服务可达时自动进入 · 点击此页随时进入管理 / 扫码登录"
+    hint.textSize = 12f
     hint.setTextColor(Color.parseColor("#64748B"))
     hint.gravity = Gravity.CENTER
 
     container.addView(title)
+    container.addView(bar)
     container.addView(status)
     container.addView(hint)
 
     container.setOnClickListener { if (state == STATE_SPLASH) showNativePage() }
 
-    val r = Runnable {
-      if (state == STATE_SPLASH) {
-        if (hasValidCookie()) enterWeb(null) else showNativePage()
-      }
-    }
-    splashRunnable = r
-    handler.postDelayed(r, 1000)
-
     swapContent(container)
+    startProbe()
+  }
+
+  // ---------------- Staged link probe (VPN -> TCP -> DSH HTTP) ----------------
+
+  private fun startProbe() {
+    val gen = ++probeGen
+    Thread { runProbeLoop(gen) }.start()
+  }
+
+  private fun isTunActive(): Boolean {
+    return try {
+      val ifs = NetworkInterface.getNetworkInterfaces() ?: return false
+      for (ni in ifs.toList()) {
+        if ((ni.name.startsWith("tun") || ni.name.startsWith("tailscale")) && ni.isUp) return true
+      }
+      false
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun vpnShortText(): String {
+    return try {
+      val app = App.get()
+      val able = app.isAbleToStartVPN()
+      val prepared = VpnService.prepare(this) == null
+      when {
+        isTunActive() -> "隧道接口活跃"
+        able && prepared -> "已授权，正在拉起隧道"
+        !able -> "未登录 Tailscale"
+        else -> "等待系统 VPN 授权"
+      }
+    } catch (_: Exception) {
+      "检查中"
+    }
+  }
+
+  private fun runProbeLoop(gen: Int) {
+    val start = System.currentTimeMillis()
+    val deadline = start + 15000L
+    var attempt = 0
+    while (gen == probeGen && System.currentTimeMillis() < deadline) {
+      attempt++
+      val vpn = vpnShortText()
+      val uri = try { Uri.parse(serverBase()) } catch (_: Exception) { null }
+      val host = uri?.host
+      val port = if (uri != null && uri.port > 0) uri.port else 80
+      if (host.isNullOrBlank()) {
+        runOnUiThread { onProbeProgress(gen, vpn, 0, -1L, -1, 0L, "服务器地址无效") }
+        break
+      }
+
+      var tcpOk = false
+      var tcpMs = -1L
+      var tcpErr = ""
+      val t0 = System.nanoTime()
+      try {
+        Socket().use { s ->
+          s.connect(InetSocketAddress(host, port), 1500)
+          tcpMs = (System.nanoTime() - t0) / 1000000L
+          tcpOk = true
+        }
+      } catch (e: Exception) {
+        tcpErr = e.javaClass.simpleName
+      }
+
+      if (tcpOk) {
+        var httpCode = -1
+        var httpMs = -1L
+        val h0 = System.nanoTime()
+        var conn: HttpURLConnection? = null
+        try {
+          conn = URL(serverBase() + "/").openConnection() as HttpURLConnection
+          conn.connectTimeout = 2000
+          conn.readTimeout = 2000
+          conn.instanceFollowRedirects = false
+          conn.requestMethod = "GET"
+          httpCode = conn.responseCode
+          httpMs = (System.nanoTime() - h0) / 1000000L
+        } catch (_: Exception) {
+          httpMs = (System.nanoTime() - h0) / 1000000L
+        } finally {
+          conn?.disconnect()
+        }
+        if (httpCode in 100..599) {
+          runOnUiThread { onProbeReady(gen, vpn, tcpMs, httpCode, httpMs) }
+          return
+        }
+        runOnUiThread { onProbeProgress(gen, vpn, attempt, tcpMs, tcpOk, -1L, "TCP 已通，等待 DSH HTTP 响应超时") }
+      } else {
+        val elapsedSec = (System.currentTimeMillis() - start) / 1000L
+        runOnUiThread { onProbeProgress(gen, vpn, attempt, tcpMs, tcpOk, 0L, "端口未连通（已等 ${elapsedSec}s，${tcpErr}）") }
+      }
+
+      try { Thread.sleep(1200) } catch (_: InterruptedException) { return }
+    }
+    if (gen == probeGen) {
+      runOnUiThread { onProbeTimeout(gen) }
+    }
+  }
+
+  private fun onProbeProgress(
+      gen: Int,
+      vpn: String,
+      attempt: Int,
+      tcpMs: Long,
+      tcpOk: Boolean,
+      httpMs: Long,
+      detail: String
+  ) {
+    if (gen != probeGen) return
+    if (state == STATE_SPLASH) {
+      splashProgress?.progress = 25 + (attempt % 4) * 5
+      splashStatusText?.text =
+          "1/3 内置 Tailscale：$vpn\n2/3 到电脑的隧道/端口连接：${if (tcpOk) "已连通 (${tcpMs}ms)" else "尚未打通"}\n   $detail"
+      splashStatusText?.setTextColor(Color.parseColor("#CBD5E1"))
+    } else if (state == STATE_NATIVE) {
+      nativeProgress?.progress = 35
+      netProbeText?.text = "链路检测：$detail\n（TCP 端口连通即说明 Tailscale 隧道已通到电脑）"
+    }
+  }
+
+  private fun onProbeReady(gen: Int, vpn: String, tcpMs: Long, httpCode: Int, httpMs: Long) {
+    if (gen != probeGen) return
+    val hasCookie = hasValidCookie()
+    if (state == STATE_SPLASH) {
+      splashProgress?.progress = 100
+      splashStatusText?.setTextColor(Color.parseColor("#4ADE80"))
+      splashStatusText?.text =
+          "1/3 内置 Tailscale：$vpn\n2/3 隧道与端口已连通（${tcpMs}ms）\n3/3 DSH 本体已响应 HTTP $httpCode（${httpMs}ms）\n\n" +
+              (if (hasCookie) "登录有效，正在进入界面…" else "未登录或登录临期，进入扫码管理页…")
+      val r = Runnable {
+        if (state == STATE_SPLASH && gen == probeGen) {
+          if (hasCookie) enterWeb(null) else showNativePage()
+        }
+      }
+      splashRunnable = r
+      handler.postDelayed(r, 450)
+    } else if (state == STATE_NATIVE) {
+      nativeProgress?.progress = 100
+      netProbeText?.setTextColor(Color.parseColor("#4ADE80"))
+      netProbeText?.text = "链路正常：隧道已连通 (${tcpMs}ms) → DSH 响应 HTTP $httpCode (${httpMs}ms)"
+    }
+  }
+
+  private fun onProbeTimeout(gen: Int) {
+    if (gen != probeGen) return
+    if (state == STATE_SPLASH) {
+      splashProgress?.progress = 25
+      splashStatusText?.setTextColor(Color.parseColor("#FCA5A5"))
+      splashStatusText?.text =
+          "连接超时（15 秒未连通）\n卡在 Tailscale 隧道建立或目标端口不可达阶段\n\n点击屏幕任意处进入管理页查看详情"
+    } else if (state == STATE_NATIVE) {
+      nativeProgress?.progress = 20
+      netProbeText?.setTextColor(Color.parseColor("#FCA5A5"))
+      netProbeText?.text = "链路检测超时：未连上目标端口。请确认内置 Tailscale 已登录且隧道活跃、服务地址与端口正确。"
+    }
   }
 
   // ---------------- Native page ----------------
@@ -232,11 +404,30 @@ class DshWebActivity : ComponentActivity() {
     vpnStatusText.setPadding(0, dp(8), 0, dp(12))
     rootLayout.addView(vpnStatusText)
 
+    val nbar = ProgressBar(this, null, android.R.style.Widget_ProgressBar_Horizontal)
+    nbar.max = 100
+    nbar.progress = 10
+    nbar.progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#3B82F6"))
+    val nblp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(8))
+    nblp.setMargins(0, dp(4), 0, dp(6))
+    nbar.layoutParams = nblp
+    nativeProgress = nbar
+    rootLayout.addView(nbar)
+
+    netProbeText = TextView(this)
+    netProbeText!!.textSize = 12f
+    netProbeText!!.setTextColor(Color.parseColor("#CBD5E1"))
+    netProbeText!!.setPadding(0, 0, 0, dp(8))
+    rootLayout.addView(netProbeText)
+
     rootLayout.addView(
         makeButton("扫码登录（扫电脑插件页二维码）", "#2563EB") { startQrScan() })
 
     rootLayout.addView(
-        makeButton("立即启动 / 重连内置 VPN", "#0D9488") { ensureVpnRunning(true) })
+        makeButton("立即启动 / 重连内置 VPN 并重新检测", "#0D9488") {
+          ensureVpnRunning(true)
+          startProbe()
+        })
 
     rootLayout.addView(
         makeButton("打开内置 Tailscale 登录 / 设置", "#334155") {
@@ -254,7 +445,7 @@ class DshWebActivity : ComponentActivity() {
     serverLabel.setPadding(0, dp(20), 0, dp(4))
     rootLayout.addView(serverLabel)
 
-    serverInput = makeEditText("http://100.127.125.123:3081")
+    serverInput = makeEditText(DEFAULT_SERVER_BASE)
     serverInput.setText(serverBase())
     rootLayout.addView(serverInput)
 
@@ -300,6 +491,7 @@ class DshWebActivity : ComponentActivity() {
     val scroll = ScrollView(this)
     scroll.addView(rootLayout)
     swapContent(scroll)
+    startProbe()
 
     vpnRunnable?.let { handler.removeCallbacks(it) }
     val vr =
@@ -456,6 +648,7 @@ class DshWebActivity : ComponentActivity() {
   }
 
   private fun enterWeb(loginUrl: String?) {
+    probeGen++
     splashRunnable?.let { handler.removeCallbacks(it) }
     vpnRunnable?.let { handler.removeCallbacks(it) }
     state = STATE_WEB
