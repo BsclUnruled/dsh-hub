@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-qr-login",
-  "version": "0.2.1",
+  "version": "0.4.0",
   "description": "Mobile token-login QR code plus built-in Tailscale reverse proxy for DSH (Host/Origin trust-fence safe)",
   "license": "MIT",
   "type": "module",

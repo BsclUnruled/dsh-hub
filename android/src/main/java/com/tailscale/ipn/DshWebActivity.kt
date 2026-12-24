@@ -1,24 +1,38 @@
 package com.tailscale.ipn
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.text.InputType
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -30,16 +44,23 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import org.json.JSONObject
 
 class DshWebActivity : ComponentActivity() {
   companion object {
@@ -71,6 +92,27 @@ class DshWebActivity : ComponentActivity() {
   private var nativeProgress: ProgressBar? = null
   private var netProbeText: TextView? = null
   private var probeGen = 0
+  private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+  private val fileChooserLauncher =
+      registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val cb = filePathCallback
+        filePathCallback = null
+        if (cb != null) {
+          if (result.resultCode == Activity.RESULT_OK) {
+            val uris =
+                try {
+                  WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+                } catch (e: Exception) {
+                  Log.w("DshWebActivity", "parseResult failed", e)
+                  null
+                }
+            cb.onReceiveValue(uris)
+          } else {
+            cb.onReceiveValue(null)
+          }
+        }
+      }
 
   private val scanLauncher =
       registerForActivityResult(ScanContract()) { result ->
@@ -133,6 +175,9 @@ class DshWebActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
+    filePathCallback?.onReceiveValue(null)
+    filePathCallback = null
+    cleanupBlobStreams()
     super.onDestroy()
     splashRunnable?.let { handler.removeCallbacks(it) }
     cookieRunnable?.let { handler.removeCallbacks(it) }
@@ -611,6 +656,21 @@ class DshWebActivity : ComponentActivity() {
               request: WebResourceRequest?
           ): Boolean {
             val u = request?.url?.toString() ?: return false
+            if (u.startsWith("blob:") || u.startsWith("data:")) {
+              triggerJsBlobSave(u, null)
+              return true
+            }
+            if (u.contains("/api/mobile-qr/download")) {
+              val hint =
+                  try {
+                    Uri.parse(u).getQueryParameter("filename")
+                        ?: Uri.parse(u).getQueryParameter("path")?.substringAfterLast('/')
+                  } catch (_: Exception) {
+                    null
+                  }
+              handleWebDownload(u, webView.settings.userAgentString, null, null, hint)
+              return true
+            }
             if (u.startsWith("http://") || u.startsWith("https://")) return false
             return try {
               startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
@@ -626,6 +686,7 @@ class DshWebActivity : ComponentActivity() {
             super.onPageFinished(view, url)
             retryCount = 0
             checkCookieState()
+            installDownloadClickHook()
           }
 
           override fun onReceivedError(
@@ -645,6 +706,460 @@ class DshWebActivity : ComponentActivity() {
             }
           }
         }
+
+    webView.webChromeClient =
+        object : WebChromeClient() {
+          override fun onShowFileChooser(
+              view: WebView?,
+              filePathCallback: ValueCallback<Array<Uri>>?,
+              fileChooserParams: FileChooserParams?,
+          ): Boolean {
+            this@DshWebActivity.filePathCallback?.onReceiveValue(null)
+            this@DshWebActivity.filePathCallback = filePathCallback
+            return try {
+              val intent =
+                  (fileChooserParams?.createIntent()
+                      ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                      }).apply {
+                        if (action == Intent.ACTION_GET_CONTENT || action == Intent.ACTION_OPEN_DOCUMENT) {
+                          addCategory(Intent.CATEGORY_OPENABLE)
+                          if (type.isNullOrBlank()) type = "*/*"
+                          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                      }
+              fileChooserLauncher.launch(intent)
+              true
+            } catch (e: Exception) {
+              Log.w("DshWebActivity", "launch file chooser failed", e)
+              this@DshWebActivity.filePathCallback = null
+              filePathCallback?.onReceiveValue(null)
+              toast("无法打开文件选择器")
+              true
+            }
+          }
+        }
+
+    webView.addJavascriptInterface(BlobDownloadBridge(), "__dshFileBridge")
+    webView.addJavascriptInterface(DownloadBridge(), "__dshDownloadBridge")
+    webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+      if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
+        val name =
+            if (contentDisposition.isNullOrBlank()) null
+            else extractDownloadFileName(contentDisposition, url, mimeType, null)
+        triggerJsBlobSave(url, name)
+      } else {
+        handleWebDownload(url, userAgent, contentDisposition, mimeType, null)
+      }
+    }
+  }
+
+  // ---------------- 文件下载（App 进程内 HTTP 下载 + Blob 桥，落盘公共 Download 目录） ----------------
+
+  private val blobLock = Any()
+  private val blobStreams = mutableMapOf<String, Pair<File, FileOutputStream>>()
+
+  inner class BlobDownloadBridge {
+    @JavascriptInterface
+    fun begin(id: String): Boolean {
+      return try {
+        val temp = File(cacheDir, "blob_${id}.tmp")
+        val stream = FileOutputStream(temp)
+        synchronized(blobLock) {
+          blobStreams.remove(id)?.let { it.second.close(); it.first.delete() }
+          blobStreams[id] = Pair(temp, stream)
+        }
+        true
+      } catch (e: Exception) {
+        Log.w("DshWebActivity", "blob begin failed", e)
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun append(id: String, base64Chunk: String): Boolean {
+      return try {
+        val bytes = Base64.decode(base64Chunk, Base64.NO_WRAP)
+        synchronized(blobLock) {
+          val entry = blobStreams[id] ?: return false
+          entry.second.write(bytes)
+        }
+        true
+      } catch (e: Exception) {
+        Log.w("DshWebActivity", "blob append failed", e)
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun finish(id: String, name: String, mime: String): Boolean {
+      val entry: Pair<File, FileOutputStream>? = synchronized(blobLock) {
+        val e = blobStreams.remove(id)
+        if (e != null) try { e.second.close() } catch (_: Exception) {}
+        e
+      }
+      if (entry == null) return false
+      return try {
+        val named = ensureExtension(if (name.isBlank()) "download" else name, mime)
+        val saved = saveTempToDownloads(entry.first, named, mime)
+        runOnUiThread {
+          toast("已保存到下载目录：${saved.first}")
+          notifyFileSaved(saved.first, saved.second)
+        }
+        true
+      } catch (e: Exception) {
+        entry.first.delete()
+        runOnUiThread { toast("下载保存失败：${e.message}") }
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun abort(id: String) {
+      val entry: Pair<File, FileOutputStream>? = synchronized(blobLock) { blobStreams.remove(id) }
+      if (entry != null) {
+        try { entry.second.close() } catch (_: Exception) {}
+        entry.first.delete()
+      }
+    }
+
+    @JavascriptInterface
+    fun notifyError(message: String?) {
+      runOnUiThread { toast("下载失败：${message ?: "未知错误"}") }
+    }
+
+    @JavascriptInterface
+    fun saveBlob(url: String?, suggestedName: String?): Boolean {
+      if (url.isNullOrBlank()) return false
+      triggerJsBlobSave(url, suggestedName)
+      return true
+    }
+  }
+
+  inner class DownloadBridge {
+    @JavascriptInterface
+    fun downloadUrl(url: String?, suggestedName: String?): Boolean {
+      val ua = try { webView.settings.userAgentString } catch (_: Exception) { null }
+      handleWebDownload(url, ua, null, null, suggestedName)
+      return true
+    }
+  }
+
+  private fun installDownloadClickHook() {
+    val js =
+        """
+        (function(){
+          if (window.__dshDlHookInstalled) return;
+          window.__dshDlHookInstalled = true;
+          function nativeDl() {
+            return window.__dshDownloadBridge && typeof window.__dshDownloadBridge.downloadUrl === 'function';
+          }
+          function isDownloadHref(href) {
+            return !!href && (href.indexOf('/api/mobile-qr/download') !== -1 ||
+              (href.indexOf('/api/file') !== -1 && href.indexOf('download=') !== -1));
+          }
+          function tryNative(url, name) {
+            if (!url) return false;
+            if (url.indexOf('blob:') === 0 || url.indexOf('data:') === 0) {
+              if (window.__dshFileBridge && window.__dshFileBridge.saveBlob) {
+                window.__dshFileBridge.saveBlob(url, name || '');
+                return true;
+              }
+              return false;
+            }
+            if (/^https?:\/\//i.test(url) && nativeDl()) {
+              window.__dshDownloadBridge.downloadUrl(url, name || '');
+              return true;
+            }
+            return false;
+          }
+          document.addEventListener('click', function(ev) {
+            var el = ev.target;
+            while (el && el.nodeType === 1 && el.tagName !== 'A') el = el.parentElement;
+            if (!el || el.tagName !== 'A') return;
+            var href = el.href || el.getAttribute('href') || '';
+            if (!el.hasAttribute('download') && !isDownloadHref(href)) return;
+            if (tryNative(href, el.getAttribute('download') || '')) {
+              ev.preventDefault();
+              ev.stopImmediatePropagation();
+            }
+          }, true);
+          var origClick = HTMLAnchorElement.prototype.click;
+          HTMLAnchorElement.prototype.click = function() {
+            try {
+              var href = this.href || this.getAttribute('href') || '';
+              if ((this.hasAttribute('download') || isDownloadHref(href)) &&
+                  tryNative(href, this.getAttribute('download') || '')) {
+                return;
+              }
+            } catch (e) {}
+            return origClick.apply(this, arguments);
+          };
+        })();
+        """
+            .trimIndent()
+    webView.post { webView.evaluateJavascript(js, null) }
+  }
+
+  private fun cleanupBlobStreams() {
+    val entries = synchronized(blobLock) {
+      val list = blobStreams.values.toList()
+      blobStreams.clear()
+      list
+    }
+    for (e in entries) {
+      try { e.second.close() } catch (_: Exception) {}
+      e.first.delete()
+    }
+  }
+
+  private fun triggerJsBlobSave(blobUrl: String, suggestedName: String?) {
+    val id = "b${System.currentTimeMillis()}_${(1000..9999).random()}"
+    val fallback = suggestedName?.takeIf { it.isNotBlank() } ?: ""
+    val js =
+        """
+        (function(){
+          var id=${JSONObject.quote(id)};
+          var fallback=${JSONObject.quote(fallback)};
+          function fail(msg){
+            try { window.__dshFileBridge.abort(id); } catch(e) {}
+            try { window.__dshFileBridge.notifyError(String(msg||'blob save failed')); } catch(e) {}
+          }
+          fetch(${JSONObject.quote(blobUrl)}).then(function(r){
+            if(!r.ok) throw new Error('HTTP '+r.status);
+            return r.blob();
+          }).then(function(b){
+            var name=fallback || '';
+            var mime=b.type||'application/octet-stream';
+            if(!window.__dshFileBridge.begin(id)) throw new Error('init failed');
+            var reader=new FileReader();
+            reader.onload=function(){
+              try {
+                var res=String(reader.result||'');
+                var comma=res.indexOf(',');
+                var base=comma>=0?res.slice(comma+1):res;
+                for(var i=0;i<base.length;i+=262144){
+                  if(!window.__dshFileBridge.append(id, base.slice(i,i+262144))) throw new Error('chunk failed');
+                }
+                if(!window.__dshFileBridge.finish(id, name, mime)) throw new Error('save failed');
+              } catch(e) { fail(e && e.message ? e.message : e); }
+            };
+            reader.onerror=function(){ fail('读取文件数据失败'); };
+            reader.readAsDataURL(b);
+          }).catch(function(e){
+            fail(e && e.message ? e.message : '无法读取该下载内容');
+          });
+        })();
+        """
+            .trimIndent()
+    webView.post { webView.evaluateJavascript(js, null) }
+  }
+
+  private fun handleWebDownload(
+      url: String?,
+      userAgent: String?,
+      contentDisposition: String?,
+      mimeType: String?,
+      suggestedName: String? = null,
+  ) {
+    if (url.isNullOrBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+      runOnUiThread { toast("暂不支持的链接格式") }
+      return
+    }
+    runOnUiThread { toast("开始下载，完成后会通知你") }
+    Thread {
+      var temp: File? = null
+      try {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 20000
+        conn.readTimeout = 60000
+        val cookie = CookieManager.getInstance().getCookie(url)
+        if (!cookie.isNullOrBlank()) conn.setRequestProperty("Cookie", cookie)
+        if (!userAgent.isNullOrBlank()) conn.setRequestProperty("User-Agent", userAgent)
+        conn.setRequestProperty("Accept", "*/*")
+        conn.connect()
+        val code = conn.responseCode
+        if (code !in 200..299) {
+          conn.disconnect()
+          throw Exception("HTTP $code")
+        }
+        val finalUrl = try { conn.url?.toString() ?: url } catch (_: Exception) { url }
+        val respCd = conn.getHeaderField("Content-Disposition")
+        val respMime = conn.contentType
+        val finalName =
+            extractDownloadFileName(
+                if (!respCd.isNullOrBlank()) respCd else contentDisposition,
+                finalUrl,
+                if (!respMime.isNullOrBlank()) respMime else mimeType,
+                suggestedName)
+        val finalMime =
+            if (!respMime.isNullOrBlank()) respMime.split(";")[0].trim()
+            else guessMimeForName(finalName)
+        val tFile = File(cacheDir, "http_${System.currentTimeMillis()}.tmp")
+        temp = tFile
+        conn.inputStream.use { input -> tFile.outputStream().use { out -> input.copyTo(out, 65536) } }
+        conn.disconnect()
+        if (tFile.length() == 0L) throw Exception("服务器返回了空文件")
+        val saved = saveTempToDownloads(tFile, finalName, finalMime)
+        temp = null
+        runOnUiThread {
+          toast("已保存到下载目录：${saved.first}")
+          notifyFileSaved(saved.first, saved.second)
+        }
+      } catch (e: Exception) {
+        Log.w("DshWebActivity", "http download failed", e)
+        try { temp?.delete() } catch (_: Exception) {}
+        runOnUiThread { toast("下载失败：${e.message}") }
+      }
+    }.start()
+  }
+
+  private fun sanitizeFileName(raw: String): String {
+    return raw
+        .replace('/', '_')
+        .replace('\\', '_')
+        .filter { it.code >= 32 }
+        .trim()
+        .take(150)
+        .ifBlank { "download" }
+  }
+
+  private fun guessMimeForName(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    if (ext.isEmpty()) return "application/octet-stream"
+    return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        ?: "application/octet-stream"
+  }
+
+  private fun saveTempToDownloads(temp: File, rawName: String, mimeType: String): Pair<String, Uri?> {
+    val safeName = sanitizeFileName(rawName)
+    val mime = mimeType.ifBlank { guessMimeForName(safeName) }
+    if (Build.VERSION.SDK_INT >= 29) {
+      val resolver = contentResolver
+      val values = ContentValues().apply {
+        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+        put(MediaStore.Downloads.MIME_TYPE, mime)
+        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+      }
+      val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+          ?: throw Exception("无法创建下载文件")
+      try {
+        val out = resolver.openOutputStream(uri) ?: throw Exception("无法写入下载文件")
+        out.use { output -> temp.inputStream().use { input -> input.copyTo(output, 65536) } }
+        temp.delete()
+        return Pair(safeName, uri)
+      } catch (e: Exception) {
+        try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+        throw e
+      }
+    }
+    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (!dir.exists()) dir.mkdirs()
+    val outFile = uniqueDownloadFile(dir, safeName)
+    temp.inputStream().use { input -> outFile.outputStream().use { output -> input.copyTo(output, 65536) } }
+    temp.delete()
+    MediaScannerConnection.scanFile(this, arrayOf(outFile.absolutePath), null, null)
+    return Pair(outFile.name, null)
+  }
+
+  private fun notifyFileSaved(name: String, contentUri: Uri?) {
+    val channelId = "dsh_downloads"
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    nm.createNotificationChannel(NotificationChannel(channelId, "文件下载", NotificationManager.IMPORTANCE_DEFAULT))
+    val builder =
+        NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(name)
+            .setContentText("已保存到下载目录，点击查看")
+            .setAutoCancel(true)
+    if (contentUri != null && contentUri.scheme == "content") {
+      val view =
+          Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, guessMimeForName(name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+      val pi =
+          PendingIntent.getActivity(
+              this, System.currentTimeMillis().toInt(), view,
+              PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+      builder.setContentIntent(pi)
+    }
+    try {
+      NotificationManagerCompat.from(this).notify(System.currentTimeMillis().toInt(), builder.build())
+    } catch (e: Exception) {
+      Log.w("DshWebActivity", "notify failed", e)
+    }
+  }
+
+  private fun uniqueDownloadFile(dir: File, name: String): File {
+    var candidate = File(dir, name)
+    if (!candidate.exists()) return candidate
+    val dot = name.lastIndexOf('.')
+    val stem = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    for (i in 1..999) {
+      candidate = File(dir, "$stem ($i)$ext")
+      if (!candidate.exists()) return candidate
+    }
+    return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+  }
+
+  private fun ensureExtension(name: String, mimeType: String?): String {
+    if (name.contains('.') && !name.endsWith('.')) return name
+    val m = mimeType?.split(';')?.firstOrNull()?.trim()?.lowercase()
+    if (m.isNullOrBlank() || m == "application/octet-stream") return name
+    val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(m) ?: return name
+    return "$name.$ext"
+  }
+
+  private fun extractDownloadFileName(
+      contentDisposition: String?,
+      url: String,
+      mimeType: String?,
+      suggestedName: String? = null,
+  ): String {
+    fun fromDisposition(): String? {
+      val cd = contentDisposition?.takeIf { it.isNotBlank() } ?: return null
+      return try {
+        val star = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE).find(cd)
+        if (star != null) {
+          URLDecoder.decode(star.groupValues[1].trim().trim('"'), StandardCharsets.UTF_8.name())
+        } else {
+          val quoted = Regex("""filename\s*=\s*"([^"]+)"""").find(cd)
+          val unquoted = Regex("""filename\s*=\s*([^;]+)""").find(cd)
+          val candidate = quoted?.groupValues?.get(1) ?: unquoted?.groupValues?.get(1)
+          candidate?.trim()?.replace("\\\"", "\"")?.ifBlank { null }
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    fun fromSuggested(): String? {
+      val raw = suggestedName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+      return try { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) } catch (_: Exception) { raw }
+    }
+
+    fun fromUrlPath(): String? {
+      return try {
+        val path = Uri.parse(url).path.orEmpty()
+        val seg = path.substringAfterLast('/', "")
+        if (seg.isBlank() || seg.equals("download", ignoreCase = true)) null
+        else URLDecoder.decode(seg, StandardCharsets.UTF_8.name())
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    val raw = fromDisposition() ?: fromSuggested() ?: fromUrlPath() ?: "download"
+    val safe = sanitizeFileName(raw)
+    if ((safe == "download" || safe == "download.bin") && !suggestedName.isNullOrBlank()) {
+      val sug = sanitizeFileName(suggestedName)
+      return ensureExtension(sug, mimeType)
+    }
+    return ensureExtension(safe, mimeType)
   }
 
   private fun enterWeb(loginUrl: String?) {

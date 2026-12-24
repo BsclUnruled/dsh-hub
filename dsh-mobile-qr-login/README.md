@@ -15,10 +15,10 @@
 
 ```sh
 # dsh web 用户（直接给 Release 资产链接，或先下载到本地再填路径）：
-dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.2.1/dsh-mobile-qr-login-0.2.1.tgz
+dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.4.0/dsh-mobile-qr-login-0.4.0.tgz
 
 # 本地 tgz 安装：
-dsh plugin --profile web add ./dsh-mobile-qr-login-0.2.1.tgz
+dsh plugin --profile web add ./dsh-mobile-qr-login-0.4.0.tgz
 # 没有全局 dsh 时用 npx -y @deepseek-ai/dsh plugin ... 代替
 ```
 
@@ -65,3 +65,5 @@ dsh plugin --profile web remove dsh-mobile-qr-login
 - 本插件代码以 **MIT License** 发布（见 [`LICENSE`](./LICENSE)）。
 - 浏览器端二维码编码算法改编自 MIT 许可的 Nayuki QR Code generator（https://www.nayuki.io/page/qr-code-generator-library），其版权与 MIT 许可全文已一并收录在 `LICENSE` 的 Third-Party Notices 部分。
 - **Tailscale 相关声明**：本插件为独立编写的第三方插件，不包含 Tailscale 的源码（仅调用公开命令行 `tailscale ip -4` 获取地址并使用标准 HTTP/TCP 协议转发），与 Tailscale Inc. 无隶属、赞助或背书关系。Tailscale 是 Tailscale Inc. 的注册商标。
+
+- **`0.4.0` 文件下载与免登录合一**：在保留 `0.2.1` 固定上游 authority 跨重启免登录的基础上，新增 `/api/mobile-qr/download` 流式下载路由（经 `ctx.fs` 读取执行环境文件，`Content-Disposition` 带 UTF-8 原文件名）以及预览面板顶部下载按钮与「无法预览」页下载按钮。需搭配含文件下载桥的 DSH Hub APK（`build-15` 起）获得原生落盘到 `Download/` 目录与全局下载链接拦截体验。
