@@ -472,12 +472,66 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Preview header download icon button — matches native TextPreview .tool icon-button geometry.
+    const DL_BTN_CLASS = 'dsh-mql-dl-btn'
+    const DL_BTN_CSS = [
+      `.${DL_BTN_CLASS}{width:28px;height:28px;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm);cursor:pointer;background:transparent;border:none;flex:none;justify-content:center;align-items:center;padding:6px;line-height:1;display:inline-flex;box-sizing:border-box;text-decoration:none}`,
+      `.${DL_BTN_CLASS} svg{width:15px;height:15px;display:block}`,
+      `.${DL_BTN_CLASS}:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}`,
+      `@media (hover:hover){.${DL_BTN_CLASS}:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}`,
+    ].join('')
+
+    function PreviewDownloadButton(props) {
+      const abs = props && typeof props.absolutePath === 'string' ? props.absolutePath : ''
+      if (!abs) return null
+      const zh = typeof navigator !== 'undefined' && String(navigator.language || '').toLowerCase().startsWith('zh')
+      const label = zh ? '下载' : 'Download file'
+      const href = '/api/mobile-qr/download?path=' + encodeURIComponent(abs)
+      return React.createElement(
+        'a',
+        {
+          className: DL_BTN_CLASS,
+          href,
+          download: '',
+          title: label,
+          'aria-label': label,
+          'data-mobile-qr-download': '1',
+        },
+        React.createElement(
+          'svg',
+          {
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          React.createElement('path', { d: 'M12 3.5v11m0 0l-4.25-4.25M12 14.5l4.25-4.25M4 16.5v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2' }),
+        ),
+      )
+    }
+
     const name = 'dsh-mobile-qr-login'
     const inject = ['slots']
 
     function apply(ctx) {
       ctx.slots.inject('plugins.bundle.config', () =>
         ctx.slots.register({ name: 'plugins.bundle.config', key: 'dsh-mobile-qr-login' }, MobileQrConfig),
+      )
+      ctx.effect(() => {
+        const style = document.createElement('style')
+        style.dataset.plugin = 'dsh-mobile-qr-login'
+        style.textContent = DL_BTN_CSS
+        document.head.append(style)
+        return () => style.remove()
+      }, 'dsh-mobile-qr-login: download icon button styles')
+      ctx.slots.inject('sidebar.right.tab.document.actions', () =>
+        ctx.slots.register(
+          { name: 'sidebar.right.tab.document.actions', id: 'mobile-qr-preview-download', order: 20 },
+          PreviewDownloadButton,
+        ),
       )
     }
 

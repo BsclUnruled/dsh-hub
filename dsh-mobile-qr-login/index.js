@@ -1,11 +1,93 @@
 import http from 'node:http'
 import net from 'node:net'
+import fs from 'node:fs'
+import nodePath from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 export const name = 'mobile-qr-login'
 export const inject = ['webServer']
 
 const ROUTE_PATH = '/api/mobile-qr/token'
+const DOWNLOAD_ROUTE_PATH = '/api/mobile-qr/download'
+
+const DOWNLOAD_MIME = {
+  '.apk': 'application/vnd.android.package-archive',
+  '.zip': 'application/zip',
+  '.7z': 'application/x-7z-compressed',
+  '.rar': 'application/x-rar-compressed',
+  '.tar': 'application/x-tar',
+  '.gz': 'application/gzip',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.json': 'application/json',
+  '.csv': 'text/csv; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+}
+
+function buildContentDisposition(filename) {
+  const asciiFallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download'
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`
+}
+
+const downloadHandler = (req, res) => {
+  const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+  try {
+    const parsed = new URL(req.url || '/', 'http://localhost')
+    const rawPath = parsed.searchParams.get('path') || ''
+    if (!rawPath || !nodePath.isAbsolute(rawPath)) {
+      res.writeHead(400, jsonHeaders)
+      res.end(JSON.stringify({ error: '需要绝对文件路径' }))
+      return
+    }
+    const filePath = nodePath.resolve(rawPath)
+    let st
+    try {
+      st = fs.statSync(filePath)
+    } catch {
+      res.writeHead(404, jsonHeaders)
+      res.end(JSON.stringify({ error: '文件不存在或不可访问' }))
+      return
+    }
+    if (!st.isFile()) {
+      res.writeHead(400, jsonHeaders)
+      res.end(JSON.stringify({ error: '目标不是普通文件' }))
+      return
+    }
+
+    const filename = nodePath.basename(filePath)
+    const mime = DOWNLOAD_MIME[nodePath.extname(filename).toLowerCase()] || 'application/octet-stream'
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(st.size),
+      'Content-Disposition': buildContentDisposition(filename),
+      'Cache-Control': 'no-store',
+    })
+    if (req.method === 'HEAD') {
+      res.end()
+      return
+    }
+    const stream = fs.createReadStream(filePath)
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500, jsonHeaders)
+      res.destroy()
+    })
+    req.on('aborted', () => stream.destroy())
+    stream.pipe(res)
+  } catch (error) {
+    if (!res.headersSent) res.writeHead(500, jsonHeaders)
+    res.end(JSON.stringify({ error: String((error && error.message) || error) }))
+  }
+}
 const DEFAULT_PROXY_PORT = 3081
 
 /** 自动探测本机 Tailscale IPv4（探测失败返回空字符串，不抛错）。 */
@@ -301,6 +383,11 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () => ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, handler }),
     'mobile-qr-login: /api/mobile-qr/token',
+  )
+
+  ctx.effect(
+    () => ctx.webServer.register({ kind: 'exact', path: DOWNLOAD_ROUTE_PATH, handler: downloadHandler }),
+    'mobile-qr-login: /api/mobile-qr/download',
   )
 
   ctx.effect(() => {

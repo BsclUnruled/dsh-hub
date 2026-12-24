@@ -1,12 +1,13 @@
 # dsh-mobile-qr-login
 
-轻量 DSH 手机扫码登录插件：**二维码 + 内置 Tailscale 反代**二合一。
+轻量 DSH 手机扫码登录插件：**二维码 + 内置 Tailscale 反代 + 文件预览下载**三合一。
 
-在 **插件（Plugins）→ `dsh-mobile-qr-login`** 详情/配置页显示登录二维码（只出现在本插件页，不占全局设置）。`0.2.0` 起内置 HTTP / WebSocket 反向代理：
+在 **插件（Plugins）→ `dsh-mobile-qr-login`** 详情/配置页显示登录二维码（只出现在本插件页，不占全局设置）。`0.2.0` 起内置 HTTP / WebSocket 反向代理，`0.3.0` 起支持文件预览一键下载：
 
 - DSH 后端继续保持默认 `127.0.0.1` 回环监听（桌面版随机端口也不用改），插件自动监听本机 **Tailscale IPv4**（默认端口 `3081`），转发到 DSH 回环端口并自动改写 `Host`、`Origin`、`Location` 与 Cookie 属性，天然通过 DSH 的信任围栏，手机浏览器与 App 的 WebSocket 也能正常连通。
 - 二维码默认就是反代地址 `http://<Tailscale-IP>:<端口>/?token=...`，手机扫完即用。
 - token 接口 `GET /api/mobile-qr/token` 受 DSH 登录鉴权保护（未登录返回 `401`）；二维码在浏览器本地离线生成 SVG，不外传 token。
+- **文件预览下载**：在文件预览面板头部原生工具按钮旁添加一个纯下载图标按钮（与原生 28×28 `.tool` 按钮同款尺寸与配色），点击流式下载当前文件（`GET /api/mobile-qr/download`，同样受登录鉴权保护、支持中文文件名 `filename*` 编码，大文件不占内存）。
 
 ## 安装
 
@@ -14,10 +15,10 @@
 
 ```sh
 # dsh web 用户（直接给 Release 资产链接，或先下载到本地再填路径）：
-dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.2.0/dsh-mobile-qr-login-0.2.0.tgz
+dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.3.0/dsh-mobile-qr-login-0.3.0.tgz
 
 # 本地 tgz 安装：
-dsh plugin --profile web add ./dsh-mobile-qr-login-0.2.0.tgz
+dsh plugin --profile web add ./dsh-mobile-qr-login-0.3.0.tgz
 # 没有全局 dsh 时用 npx -y @deepseek-ai/dsh plugin ... 代替
 ```
 

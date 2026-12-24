@@ -1,14 +1,18 @@
 package com.tailscale.ipn
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -16,9 +20,13 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -39,6 +47,8 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 class DshWebActivity : ComponentActivity() {
@@ -71,6 +81,27 @@ class DshWebActivity : ComponentActivity() {
   private var nativeProgress: ProgressBar? = null
   private var netProbeText: TextView? = null
   private var probeGen = 0
+  private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+  private val fileChooserLauncher =
+      registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val cb = filePathCallback
+        filePathCallback = null
+        if (cb != null) {
+          if (result.resultCode == Activity.RESULT_OK) {
+            val uris =
+                try {
+                  WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+                } catch (e: Exception) {
+                  Log.w("DshWebActivity", "parseResult failed", e)
+                  null
+                }
+            cb.onReceiveValue(uris)
+          } else {
+            cb.onReceiveValue(null)
+          }
+        }
+      }
 
   private val scanLauncher =
       registerForActivityResult(ScanContract()) { result ->
@@ -133,6 +164,8 @@ class DshWebActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
+    filePathCallback?.onReceiveValue(null)
+    filePathCallback = null
     super.onDestroy()
     splashRunnable?.let { handler.removeCallbacks(it) }
     cookieRunnable?.let { handler.removeCallbacks(it) }
@@ -645,6 +678,132 @@ class DshWebActivity : ComponentActivity() {
             }
           }
         }
+
+    webView.webChromeClient =
+        object : WebChromeClient() {
+          override fun onShowFileChooser(
+              view: WebView?,
+              filePathCallback: ValueCallback<Array<Uri>>?,
+              fileChooserParams: FileChooserParams?,
+          ): Boolean {
+            this@DshWebActivity.filePathCallback?.onReceiveValue(null)
+            this@DshWebActivity.filePathCallback = filePathCallback
+            return try {
+              val intent =
+                  (fileChooserParams?.createIntent()
+                      ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                      }).apply {
+                        if (action == Intent.ACTION_GET_CONTENT || action == Intent.ACTION_OPEN_DOCUMENT) {
+                          addCategory(Intent.CATEGORY_OPENABLE)
+                          if (type.isNullOrBlank()) type = "*/*"
+                          putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                      }
+              fileChooserLauncher.launch(intent)
+              true
+            } catch (e: Exception) {
+              Log.w("DshWebActivity", "launch file chooser failed", e)
+              this@DshWebActivity.filePathCallback = null
+              filePathCallback?.onReceiveValue(null)
+              toast("无法打开文件选择器")
+              true
+            }
+          }
+        }
+
+    webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+      handleWebDownload(url, userAgent, contentDisposition, mimeType)
+    }
+  }
+
+  private fun handleWebDownload(
+      url: String?,
+      userAgent: String?,
+      contentDisposition: String?,
+      mimeType: String?,
+  ) {
+    if (url.isNullOrBlank() || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+      toast("不支持下载该链接格式")
+      return
+    }
+    val fileName = extractDownloadFileName(contentDisposition, url, mimeType)
+    try {
+      val req = DownloadManager.Request(Uri.parse(url))
+      req.setTitle(fileName)
+      req.setDescription("DSH Download")
+      val cookie = CookieManager.getInstance().getCookie(url)
+      if (!cookie.isNullOrBlank()) req.addRequestHeader("Cookie", cookie)
+      if (!userAgent.isNullOrBlank()) req.addRequestHeader("User-Agent", userAgent)
+      req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+      req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+      if (!mimeType.isNullOrBlank() && mimeType != "application/octet-stream") req.setMimeType(mimeType)
+      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+      dm.enqueue(req)
+      toast("开始下载：$fileName")
+    } catch (e: Exception) {
+      Log.w("DshWebActivity", "DownloadManager enqueue failed, using direct download", e)
+      downloadDirectlyWithCookie(url, userAgent, fileName)
+    }
+  }
+
+  private fun downloadDirectlyWithCookie(url: String, userAgent: String?, fileName: String) {
+    toast("改用内置下载：$fileName")
+    Thread {
+      try {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 30000
+        val cookie = CookieManager.getInstance().getCookie(url)
+        if (!cookie.isNullOrBlank()) conn.setRequestProperty("Cookie", cookie)
+        if (!userAgent.isNullOrBlank()) conn.setRequestProperty("User-Agent", userAgent)
+        conn.connect()
+        if (conn.responseCode !in 200..299) throw Exception("HTTP ${conn.responseCode}")
+        val dir =
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: throw Exception("外部存储不可用")
+        val outFile = uniqueDownloadFile(dir, fileName)
+        conn.inputStream.use { input -> outFile.outputStream().use { out -> input.copyTo(out) } }
+        conn.disconnect()
+        MediaScannerConnection.scanFile(this, arrayOf(outFile.absolutePath), null, null)
+        runOnUiThread { toast("下载完成：${outFile.absolutePath}") }
+      } catch (e: Exception) {
+        runOnUiThread { toast("下载失败：${e.message}") }
+      }
+    }.start()
+  }
+
+  private fun uniqueDownloadFile(dir: java.io.File, name: String): java.io.File {
+    var candidate = java.io.File(dir, name)
+    if (!candidate.exists()) return candidate
+    val dot = name.lastIndexOf('.')
+    val stem = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    for (i in 1..999) {
+      candidate = java.io.File(dir, "$stem ($i)$ext")
+      if (!candidate.exists()) return candidate
+    }
+    return java.io.File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+  }
+
+  private fun extractDownloadFileName(contentDisposition: String?, url: String, mimeType: String?): String {
+    val raw =
+        try {
+          val cd = contentDisposition.orEmpty()
+          val star = Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE).find(cd)
+          if (star != null) {
+            URLDecoder.decode(star.groupValues[1].trim().trim('"'), StandardCharsets.UTF_8.name())
+          } else {
+            val quoted = Regex("""filename\s*=\s*"([^"]+)"""").find(cd)
+            val unquoted = Regex("""filename\s*=\s*([^;]+)""").find(cd)
+            val candidate = quoted?.groupValues?.get(1) ?: unquoted?.groupValues?.get(1)
+            if (!candidate.isNullOrBlank()) candidate.trim() else URLUtil.guessFileName(url, contentDisposition, mimeType)
+          }
+        } catch (_: Exception) {
+          URLUtil.guessFileName(url, contentDisposition, mimeType)
+        }
+    return raw.replace('/', '_').replace('\\', '_').filter { it.code >= 32 }.trim().take(150).ifBlank { "download" }
   }
 
   private fun enterWeb(loginUrl: String?) {
