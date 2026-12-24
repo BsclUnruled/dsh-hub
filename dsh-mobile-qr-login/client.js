@@ -481,20 +481,77 @@ window.__ModuleLoader__.load({
       `@media (hover:hover){.${DL_BTN_CLASS}:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}`,
     ].join('')
 
+    // Official-style browser download state (mirrors BrowserFileActions lifetime policy).
+    let retainedBlobUrl = null
+    let previewDownloadRuntime = { getActions: () => null, notify: () => {} }
+
+    function releaseRetainedBlobUrl() {
+      if (retainedBlobUrl) {
+        try { URL.revokeObjectURL(retainedBlobUrl) } catch { /* ignore */ }
+        retainedBlobUrl = null
+      }
+    }
+
+    function saveBlobLikeOfficial(blob, name) {
+      const url = URL.createObjectURL(blob)
+      releaseRetainedBlobUrl()
+      retainedBlobUrl = url
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = name || 'download'
+      document.body.append(anchor)
+      anchor.click()
+      anchor.remove()
+    }
+
     function PreviewDownloadButton(props) {
       const abs = props && typeof props.absolutePath === 'string' ? props.absolutePath : ''
+      const [busy, setBusy] = React.useState(false)
       if (!abs) return null
       const zh = typeof navigator !== 'undefined' && String(navigator.language || '').toLowerCase().startsWith('zh')
       const label = zh ? '下载' : 'Download file'
       const href = '/api/mobile-qr/download?path=' + encodeURIComponent(abs)
+
+      const runDownload = async () => {
+        if (busy) return
+        setBusy(true)
+        try {
+          const name = abs.split('/').pop() || 'download'
+          const absUrl = new URL(href, window.location.origin).href
+          const readBlob = async (signal) => {
+            const res = await fetch(absUrl, { credentials: 'same-origin', signal })
+            if (!res.ok) throw new Error('HTTP ' + res.status)
+            return await res.blob()
+          }
+          const actions = previewDownloadRuntime.getActions()
+          if (actions && typeof actions.save === 'function') {
+            const result = await actions.save({ url: absUrl, name, read: readBlob }, 'download')
+            if (result && result.status !== 'cancelled') previewDownloadRuntime.notify(zh ? '已开始下载' : 'Download started', true)
+          } else {
+            const blob = await readBlob(undefined)
+            saveBlobLikeOfficial(blob, name)
+            previewDownloadRuntime.notify(zh ? '已开始下载' : 'Download started', true)
+          }
+        } catch (err) {
+          previewDownloadRuntime.notify((zh ? '下载失败：' : 'Download failed: ') + String((err && err.message) || err), false)
+        } finally {
+          setBusy(false)
+        }
+      }
+
       return React.createElement(
-        'a',
+        'button',
         {
+          type: 'button',
           className: DL_BTN_CLASS,
-          href,
-          download: '',
           title: label,
           'aria-label': label,
+          disabled: busy,
+          onClick: (ev) => {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation()
+            void runDownload()
+          },
+          style: busy ? { opacity: 0.5 } : undefined,
           'data-mobile-qr-download': '1',
         },
         React.createElement(
@@ -517,6 +574,15 @@ window.__ModuleLoader__.load({
     const inject = ['slots']
 
     function apply(ctx) {
+      previewDownloadRuntime = {
+        getActions: () => { try { return ctx.get('fileActions') } catch { return null } },
+        notify: (msg, ok) => {
+          try {
+            const cm = ctx.get('contextMenus')
+            if (cm && typeof cm.notify === 'function') cm.notify(msg, ok)
+          } catch { /* ignore */ }
+        },
+      }
       ctx.slots.inject('plugins.bundle.config', () =>
         ctx.slots.register({ name: 'plugins.bundle.config', key: 'dsh-mobile-qr-login' }, MobileQrConfig),
       )
@@ -525,7 +591,7 @@ window.__ModuleLoader__.load({
         style.dataset.plugin = 'dsh-mobile-qr-login'
         style.textContent = DL_BTN_CSS
         document.head.append(style)
-        return () => style.remove()
+        return () => { style.remove(); releaseRetainedBlobUrl() }
       }, 'dsh-mobile-qr-login: download icon button styles')
       ctx.slots.inject('sidebar.right.tab.document.actions', () =>
         ctx.slots.register(
