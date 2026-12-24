@@ -270,7 +270,7 @@ class DshWebActivity : ComponentActivity() {
       val host = uri?.host
       val port = if (uri != null && uri.port > 0) uri.port else 80
       if (host.isNullOrBlank()) {
-        runOnUiThread { onProbeProgress(gen, vpn, 0, -1L, -1, 0L, "服务器地址无效") }
+        runOnUiThread { onProbeProgress(gen, vpn, 0, -1L, false, 0L, "服务器地址无效") }
         break
       }
 
