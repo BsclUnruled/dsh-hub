@@ -27,7 +27,7 @@ cd android && ./gradlew assembleDebug --no-daemon
 
 - 说明与安装：[dsh-mobile-qr-login/README.md](./dsh-mobile-qr-login/README.md)
 - 交给其他电脑 Agent 的自动配置文档：[AGENT-TAILSCALE-SETUP.md](./dsh-mobile-qr-login/AGENT-TAILSCALE-SETUP.md)
-- 最新插件 Release：[`plugin-v0.3.0`](https://github.com/BsclUnruled/dsh-hub/releases/tag/plugin-v0.3.0)
+- 最新插件 Release：[`plugin-v0.2.0`](https://github.com/BsclUnruled/dsh-hub/releases/tag/plugin-v0.2.0)
 
 ## 开源许可证与第三方归属
 
