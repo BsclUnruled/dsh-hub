@@ -1,11 +1,10 @@
 import http from 'node:http'
 import net from 'node:net'
-import fs from 'node:fs'
 import nodePath from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 export const name = 'mobile-qr-login'
-export const inject = ['webServer']
+export const inject = ['webServer', 'fs']
 
 const ROUTE_PATH = '/api/mobile-qr/token'
 const DOWNLOAD_ROUTE_PATH = '/api/mobile-qr/download'
@@ -39,53 +38,107 @@ function buildContentDisposition(filename) {
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`
 }
 
-const downloadHandler = (req, res) => {
-  const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
-  try {
-    const parsed = new URL(req.url || '/', 'http://localhost')
-    const rawPath = parsed.searchParams.get('path') || ''
-    if (!rawPath || !nodePath.isAbsolute(rawPath)) {
-      res.writeHead(400, jsonHeaders)
-      res.end(JSON.stringify({ error: '需要绝对文件路径' }))
-      return
-    }
-    const filePath = nodePath.resolve(rawPath)
-    let st
-    try {
-      st = fs.statSync(filePath)
-    } catch {
-      res.writeHead(404, jsonHeaders)
-      res.end(JSON.stringify({ error: '文件不存在或不可访问' }))
-      return
-    }
-    if (!st.isFile()) {
-      res.writeHead(400, jsonHeaders)
-      res.end(JSON.stringify({ error: '目标不是普通文件' }))
-      return
-    }
+function mapFsErrorStatus(error) {
+  const code = error && error.code
+  if (code === 'FS_NOT_FOUND') return 404
+  if (code === 'FS_PERMISSION_DENIED' || code === 'FS_SANDBOX_DENIED' || code === 'FS_NOT_REGULAR_FILE') return 403
+  if (code === 'FS_TOO_LARGE') return 413
+  return 500
+}
 
-    const filename = nodePath.basename(filePath)
-    const mime = DOWNLOAD_MIME[nodePath.extname(filename).toLowerCase()] || 'application/octet-stream'
-    res.writeHead(200, {
-      'Content-Type': mime,
-      'Content-Length': String(st.size),
-      'Content-Disposition': buildContentDisposition(filename),
-      'Cache-Control': 'no-store',
-    })
-    if (req.method === 'HEAD') {
-      res.end()
-      return
+function writeChunk(res, buffer) {
+  return new Promise((resolve) => {
+    const done = () => {
+      res.off('close', done)
+      resolve(true)
     }
-    const stream = fs.createReadStream(filePath)
-    stream.on('error', () => {
-      if (!res.headersSent) res.writeHead(500, jsonHeaders)
-      res.destroy()
-    })
-    req.on('aborted', () => stream.destroy())
-    stream.pipe(res)
-  } catch (error) {
-    if (!res.headersSent) res.writeHead(500, jsonHeaders)
-    res.end(JSON.stringify({ error: String((error && error.message) || error) }))
+    res.once('close', done)
+    res.write(buffer, done)
+  })
+}
+
+function createDownloadHandler(ctx) {
+  return async (req, res) => {
+    const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+    try {
+      const parsed = new URL(req.url || '/', 'http://localhost')
+      const filePath = parsed.searchParams.get('path') || ''
+      if (!filePath || !nodePath.isAbsolute(filePath)) {
+        res.writeHead(400, jsonHeaders)
+        res.end(JSON.stringify({ error: '需要绝对文件路径' }))
+        return
+      }
+
+      // Use DSH's execution-world filesystem service (same layer as official /api/file)
+      // so execution-environment paths resolve via its mapping and access policy.
+      const fsSvc = ctx.fs
+      if (!fsSvc || typeof fsSvc.resolve !== 'function') {
+        res.writeHead(500, jsonHeaders)
+        res.end(JSON.stringify({ error: 'ctx.fs service unavailable' }))
+        return
+      }
+
+      const target = await fsSvc.resolve(filePath, {})
+      const info = await fsSvc.stat(target)
+      if (info === undefined) {
+        res.writeHead(404, jsonHeaders)
+        res.end(JSON.stringify({ error: 'FS_NOT_FOUND', path: filePath }))
+        return
+      }
+      if (info.type !== 'file') {
+        res.writeHead(403, jsonHeaders)
+        res.end(JSON.stringify({ error: 'FS_NOT_REGULAR_FILE' }))
+        return
+      }
+
+      const size = typeof info.size === 'number' && Number.isFinite(info.size) && info.size >= 0
+        ? info.size
+        : undefined
+      const filename = nodePath.basename(filePath)
+      const mime = DOWNLOAD_MIME[nodePath.extname(filename).toLowerCase()] || 'application/octet-stream'
+      const headers = {
+        'Content-Type': mime,
+        'Content-Disposition': buildContentDisposition(filename),
+        'Cache-Control': 'no-store',
+      }
+      if (size !== undefined) headers['Content-Length'] = String(size)
+
+      res.writeHead(200, headers)
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+
+      let aborted = false
+      req.on('aborted', () => { aborted = true })
+      res.on('close', () => { if (!res.writableEnded) aborted = true })
+
+      if (typeof fsSvc.readByteRange === 'function') {
+        const CHUNK = 1024 * 1024
+        const limit = size !== undefined ? size : 2 * 1024 * 1024 * 1024
+        for (let offset = 0; offset < limit && !aborted; offset += CHUNK) {
+          const length = Math.min(CHUNK, limit - offset)
+          const windowBytes = await fsSvc.readByteRange(target, { offset, length })
+          const buf = Buffer.from(windowBytes.buffer, windowBytes.byteOffset, windowBytes.byteLength)
+          if (buf.length === 0) break
+          await writeChunk(res, buf)
+          if (size === undefined && buf.length < length) break
+        }
+        if (!aborted) res.end()
+        return
+      }
+
+      // Fallback if backend lacks windowed reads.
+      const bytes = await fsSvc.readBytes(target, undefined, size !== undefined ? size : 512 * 1024 * 1024)
+      res.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(mapFsErrorStatus(error), jsonHeaders)
+        res.end(JSON.stringify({ error: (error && error.code) || String((error && error.message) || error) }))
+      } else {
+        res.destroy()
+      }
+    }
   }
 }
 const DEFAULT_PROXY_PORT = 3081
@@ -386,7 +439,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path: DOWNLOAD_ROUTE_PATH, handler: downloadHandler }),
+    () => ctx.webServer.register({ kind: 'exact', path: DOWNLOAD_ROUTE_PATH, handler: createDownloadHandler(ctx) }),
     'mobile-qr-login: /api/mobile-qr/download',
   )
 
