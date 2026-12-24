@@ -294,15 +294,8 @@ class DshWebActivity : ComponentActivity() {
           }
         })
 
-    if (Build.VERSION.SDK_INT >= 33) {
-      rootLayout.addView(
-          makeButton("开启到期提醒通知权限", "#334155") {
-            ActivityCompat.requestPermissions(
-                this, arrayOf("android.permission.POST_NOTIFICATIONS"), REQ_NOTIFY)
-          })
-    }
-
     updateVpnStatus()
+    maybeRequestNotificationPermissionOnce()
 
     val scroll = ScrollView(this)
     scroll.addView(rootLayout)
@@ -493,6 +486,19 @@ class DshWebActivity : ComponentActivity() {
         }
     cookieRunnable = cr
     handler.postDelayed(cr, 5000)
+  }
+
+  private fun maybeRequestNotificationPermissionOnce() {
+    if (Build.VERSION.SDK_INT < 33) return
+    val granted =
+        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    val asked = prefs.getBoolean("notif_permission_asked", false)
+    if (!granted && !asked) {
+      prefs.edit().putBoolean("notif_permission_asked", true).apply()
+      ActivityCompat.requestPermissions(
+          this, arrayOf("android.permission.POST_NOTIFICATIONS"), REQ_NOTIFY)
+    }
   }
 
   private fun hasValidCookie(): Boolean {
