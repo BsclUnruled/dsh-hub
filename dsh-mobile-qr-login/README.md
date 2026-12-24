@@ -6,6 +6,7 @@
 
 - DSH 后端继续保持默认 `127.0.0.1` 回环监听（桌面版随机端口也不用改），插件自动监听本机 **Tailscale IPv4**（默认端口 `3081`），转发到 DSH 回环端口并自动改写 `Host`、`Origin`、`Location` 与 Cookie 属性，天然通过 DSH 的信任围栏，手机浏览器与 App 的 WebSocket 也能正常连通。
 - 二维码默认就是反代地址 `http://<Tailscale-IP>:<端口>/?token=...`，手机扫完即用。
+- **`0.2.1` 起修复桌面版重启掉登录**：反代在连接真实随机上游端口的同时，把写给上游的 `Host`/`Origin` 固定为回环地址 `127.0.0.1:<authorityPort>`（默认 `3081`），使上游算出的 Cookie authority 与 Cookie 名跨重启恒定。配合 DSH 本身落盘持久的签名密钥与登录账本，手机 Cookie 在重启 AppImage 后仍然有效（升级后需重新登录最后一次）。
 - token 接口 `GET /api/mobile-qr/token` 受 DSH 登录鉴权保护（未登录返回 `401`）；二维码在浏览器本地离线生成 SVG，不外传 token。
 
 ## 安装
@@ -14,10 +15,10 @@
 
 ```sh
 # dsh web 用户（直接给 Release 资产链接，或先下载到本地再填路径）：
-dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.2.0/dsh-mobile-qr-login-0.2.0.tgz
+dsh plugin --profile web add https://github.com/BsclUnruled/dsh-hub/releases/download/plugin-v0.2.1/dsh-mobile-qr-login-0.2.1.tgz
 
 # 本地 tgz 安装：
-dsh plugin --profile web add ./dsh-mobile-qr-login-0.2.0.tgz
+dsh plugin --profile web add ./dsh-mobile-qr-login-0.2.1.tgz
 # 没有全局 dsh 时用 npx -y @deepseek-ai/dsh plugin ... 代替
 ```
 
@@ -40,6 +41,8 @@ dsh plugin --profile web add ./dsh-mobile-qr-login-0.2.0.tgz
   config:
     listenHost: 100.x.x.x    # 可选，默认自动执行 tailscale ip -4 探测（探测不到才回退 127.0.0.1）
     listenPort: 3081         # 可选，反代监听端口；若与已有服务冲突可改成 3088 等
+    # authorityPort: 3081    # 可选，反代写给上游的 Host 头端口（默认 3081，固定不变，使 Cookie 跨桌面版随机端口重启继续有效）
+    # authorityHost: 127.0.0.1 # 可选，上游 Host 头的主机名（须保持回环地址以通过 Host 信任围栏）
     # baseUrl: http://...    # 可选，显式指定二维码对外前缀（如外层另有域名/HTTPS 反代）
     # proxy: false           # 可选，关闭内置反代，退化为纯二维码插件（二维码回退为当前浏览器 Host）
 ```

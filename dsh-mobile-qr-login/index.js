@@ -70,6 +70,19 @@ export function apply(ctx, config = {}) {
     ? parsedPort
     : DEFAULT_PROXY_PORT
 
+  // Fixed loopback authority written into the upstream Host/Origin headers so DSH's
+  // cookie name & authority claim stay identical across restarts with random listen ports.
+  // Must stay a loopback host (Host fence only checks loopback, not the port value).
+  const parsedAuthorityPort = Number(cfg.authorityPort)
+  const authorityPort = Number.isInteger(parsedAuthorityPort) && parsedAuthorityPort >= 1 && parsedAuthorityPort <= 65535
+    ? parsedAuthorityPort
+    : DEFAULT_PROXY_PORT
+  const configuredAuthorityHost = typeof cfg.authorityHost === 'string' && cfg.authorityHost.trim()
+    ? cfg.authorityHost.trim()
+    : '127.0.0.1'
+  const authorityHostHeader = `${formatHostForUrl(configuredAuthorityHost)}:${authorityPort}`
+  const authorityOriginOf = (protocol) => `${protocol === 'https:' ? 'https:' : 'http:'}//${authorityHostHeader}`
+
   const proxyState = {
     running: false,
     host: listenHost,
@@ -124,9 +137,10 @@ export function apply(ctx, config = {}) {
       }
 
       const publicOrigin = `${req.socket.encrypted ? 'https' : 'http'}://${req.headers.host || `${formatHostForUrl(proxyState.host)}:${proxyState.port}`}`
+      const authorityOrigin = authorityOriginOf(upstream.protocol)
       const headers = { ...req.headers }
-      headers.host = upstream.hostHeader
-      if (headers.origin) headers.origin = upstream.origin
+      headers.host = authorityHostHeader
+      if (headers.origin) headers.origin = authorityOrigin
       if (headers['sec-fetch-site'] === 'cross-site') headers['sec-fetch-site'] = 'same-origin'
       delete headers.connection
       delete headers['keep-alive']
@@ -146,7 +160,7 @@ export function apply(ctx, config = {}) {
           delete outHeaders['keep-alive']
           delete outHeaders['transfer-encoding']
           if (outHeaders.location) {
-            outHeaders.location = rewriteLocation(outHeaders.location, upstream.origin, publicOrigin)
+            outHeaders.location = rewriteLocation(rewriteLocation(outHeaders.location, upstream.origin, publicOrigin), authorityOrigin, publicOrigin)
           }
           if (outHeaders['set-cookie']) {
             outHeaders['set-cookie'] = cleanSetCookie(outHeaders['set-cookie'], !req.socket.encrypted)
@@ -195,8 +209,8 @@ export function apply(ctx, config = {}) {
           const key = req.rawHeaders[i]
           let value = req.rawHeaders[i + 1]
           const lower = key.toLowerCase()
-          if (lower === 'host') value = upstream.hostHeader
-          else if (lower === 'origin') value = upstream.origin
+          if (lower === 'host') value = authorityHostHeader
+          else if (lower === 'origin') value = authorityOriginOf(upstream.protocol)
           else if (lower === 'sec-fetch-site' && value === 'cross-site') value = 'same-origin'
           lines.push(`${key}: ${value}`)
         }
