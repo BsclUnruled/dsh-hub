@@ -119,10 +119,12 @@ function createDownloadHandler(ctx) {
       const safeHint = nameHint && !nameHint.includes('/') && !nameHint.includes('\\') ? nameHint : baseName
       const filename = baseName.includes('.') || !safeHint.includes('.') ? baseName : safeHint
       const mime = DOWNLOAD_MIME[nodePath.extname(filename).toLowerCase()] || 'application/octet-stream'
+      // no-transform disables DSH's compression(gzip) middleware on binary downloads.
+      // Otherwise its buffering stalls our chunked writes and clients hang until read timeout.
       const headers = {
         'Content-Type': mime,
         'Content-Disposition': buildContentDisposition(filename),
-        'Cache-Control': 'no-store',
+        'Cache-Control': 'no-store, no-transform',
         'Accept-Ranges': 'none',
       }
       if (rawSize !== undefined) headers['Content-Length'] = String(rawSize)

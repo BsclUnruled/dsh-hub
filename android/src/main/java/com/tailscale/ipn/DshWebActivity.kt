@@ -993,6 +993,7 @@ class DshWebActivity : ComponentActivity() {
           c.connectTimeout = 20000
           c.readTimeout = 60000
           c.setRequestProperty("Connection", "close")
+          c.setRequestProperty("Accept-Encoding", "identity")
           val cookie = CookieManager.getInstance().getCookie(currentUrl)
           if (!cookie.isNullOrBlank()) c.setRequestProperty("Cookie", cookie)
           if (!userAgent.isNullOrBlank()) c.setRequestProperty("User-Agent", userAgent)
