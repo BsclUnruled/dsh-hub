@@ -967,7 +967,13 @@ class DshWebActivity : ComponentActivity() {
       runOnUiThread { toast("暂不支持的链接格式") }
       return
     }
-    runOnUiThread { toast("开始下载，完成后会通知你") }
+    val hintClean = run {
+      val raw = suggestedName?.takeIf { it.isNotBlank() } ?: try {
+        Uri.parse(url).getQueryParameter("path")?.substringAfterLast('/')
+      } catch (_: Exception) { null }
+      if (raw.isNullOrBlank()) null else sanitizeFileName(raw)
+    }
+    runOnUiThread { toast(if (hintClean != null) "开始下载：$hintClean" else "开始下载，完成后会通知你") }
     Thread {
       var temp: File? = null
       try {
@@ -997,15 +1003,31 @@ class DshWebActivity : ComponentActivity() {
         val finalMime =
             if (!respMime.isNullOrBlank()) respMime.split(";")[0].trim()
             else guessMimeForName(finalName)
+        val expectedLen = conn.contentLengthLong
         val tFile = File(cacheDir, "http_${System.currentTimeMillis()}.tmp")
         temp = tFile
-        conn.inputStream.use { input -> tFile.outputStream().use { out -> input.copyTo(out, 65536) } }
+        var gotBytes = 0L
+        conn.inputStream.use { input ->
+          tFile.outputStream().use { out ->
+            val buf = ByteArray(65536)
+            while (true) {
+              val n = input.read(buf)
+              if (n < 0) break
+              out.write(buf, 0, n)
+              gotBytes += n
+            }
+            out.flush()
+          }
+        }
         conn.disconnect()
-        if (tFile.length() == 0L) throw Exception("服务器返回了空文件")
+        if (gotBytes <= 0L) throw Exception("服务器返回了空文件")
+        if (expectedLen >= 0L && gotBytes != expectedLen) {
+          throw Exception("下载不完整 ($gotBytes/$expectedLen 字节)")
+        }
         val saved = saveTempToDownloads(tFile, finalName, finalMime)
         temp = null
         runOnUiThread {
-          toast("已保存到下载目录：${saved.first}")
+          toast("已保存：内部存储/Download/${saved.first}")
           notifyFileSaved(saved.first, saved.second)
         }
       } catch (e: Exception) {
@@ -1047,7 +1069,13 @@ class DshWebActivity : ComponentActivity() {
           ?: throw Exception("无法创建下载文件")
       try {
         val out = resolver.openOutputStream(uri) ?: throw Exception("无法写入下载文件")
-        out.use { output -> temp.inputStream().use { input -> input.copyTo(output, 65536) } }
+        val copied = out.use { output ->
+          temp.inputStream().use { input -> input.copyTo(output, 65536) }
+        }
+        if (copied != temp.length()) {
+          try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+          throw Exception("写入下载目录时字节数不一致")
+        }
         temp.delete()
         return Pair(safeName, uri)
       } catch (e: Exception) {
