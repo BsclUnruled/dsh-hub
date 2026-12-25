@@ -200,19 +200,27 @@ class DshWebActivity : ComponentActivity() {
   private fun ensureVpnRunning(manualToast: Boolean) {
     try {
       val app = App.get()
-      val prepareIntent = VpnService.prepare(this)
-      if (app.isAbleToStartVPN() && prepareIntent == null) {
-        app.startVPN()
-        if (manualToast) toast("已发送内置 VPN 启动指令")
-      } else if (prepareIntent != null) {
-        if (manualToast) toast("请先授予一次 VPN 权限（点击下方 Tailscale 设置）")
-      } else {
-        if (manualToast) toast("尚未登录 Tailscale，请先进入 Tailscale 设置登录")
+      app.startVPN()
+      val port = UserspaceProxy.ensureProxy(app)
+      if (manualToast) {
+        if (app.isAbleToStartVPN()) {
+          toast("已启动用户态 Tailscale 直连（不占系统 VPN）")
+        } else if (port > 0) {
+          toast("代理已就绪，尚未登录 Tailscale 时请进入设置登录")
+        } else {
+          toast("用户态代理启动失败，请重试")
+        }
       }
     } catch (e: Exception) {
-      Log.w("DshWebActivity", "ensureVpnRunning failed", e)
-      if (manualToast) toast("VPN 启动异常：" + (e.message ?: e.javaClass.simpleName))
+      Log.w("DshWebActivity", "ensureUserspaceRunning failed", e)
+      if (manualToast) toast("启动异常：" + (e.message ?: e.javaClass.simpleName))
     }
+  }
+
+  private fun openHttpConnection(url: String): HttpURLConnection {
+    val proxy = UserspaceProxy.javaProxy()
+    val conn = if (proxy != null) URL(url).openConnection(proxy) else URL(url).openConnection()
+    return conn as HttpURLConnection
   }
 
   // ---------------- Splash ----------------
@@ -244,7 +252,7 @@ class DshWebActivity : ComponentActivity() {
     bar.layoutParams = blp
 
     val status = TextView(this)
-    status.text = "阶段 1/3 · 正在检查内置 Tailscale VPN…"
+    status.text = "阶段 1/3 · 正在检查用户态 Tailscale 直连…"
     status.textSize = 14f
     status.setTextColor(Color.parseColor("#94A3B8"))
     status.gravity = Gravity.CENTER
@@ -292,12 +300,10 @@ class DshWebActivity : ComponentActivity() {
     return try {
       val app = App.get()
       val able = app.isAbleToStartVPN()
-      val prepared = VpnService.prepare(this) == null
       when {
-        isTunActive() -> "隧道接口活跃"
-        able && prepared -> "已授权，正在拉起隧道"
-        !able -> "未登录 Tailscale"
-        else -> "等待系统 VPN 授权"
+        UserspaceProxy.port > 0 && able -> "用户态直连中（免 VPN 槽位）"
+        UserspaceProxy.port > 0 -> "代理已就绪，等待登录 Tailscale"
+        else -> "用户态代理未启动"
       }
     } catch (_: Exception) {
       "检查中"
@@ -324,8 +330,10 @@ class DshWebActivity : ComponentActivity() {
       var tcpErr = ""
       val t0 = System.nanoTime()
       try {
-        Socket().use { s ->
-          s.connect(InetSocketAddress(host, port), 1500)
+        val px = UserspaceProxy.javaProxy()
+        val sock = if (px != null) Socket(px) else Socket()
+        sock.use { s ->
+          s.connect(InetSocketAddress(host, port), 4000)
           tcpMs = (System.nanoTime() - t0) / 1000000L
           tcpOk = true
         }
@@ -339,9 +347,9 @@ class DshWebActivity : ComponentActivity() {
         val h0 = System.nanoTime()
         var conn: HttpURLConnection? = null
         try {
-          conn = URL(serverBase() + "/").openConnection() as HttpURLConnection
-          conn.connectTimeout = 2000
-          conn.readTimeout = 2000
+          conn = openHttpConnection(serverBase() + "/")
+          conn.connectTimeout = 5000
+          conn.readTimeout = 5000
           conn.instanceFollowRedirects = false
           conn.requestMethod = "GET"
           httpCode = conn.responseCode
@@ -385,7 +393,7 @@ class DshWebActivity : ComponentActivity() {
       splashStatusText?.setTextColor(Color.parseColor("#CBD5E1"))
     } else if (state == STATE_NATIVE) {
       nativeProgress?.progress = 35
-      netProbeText?.text = "链路检测：$detail\n（TCP 端口连通即说明 Tailscale 隧道已通到电脑）"
+      netProbeText?.text = "链路检测：$detail\n（经本地用户态代理端口连通即说明链路已通到电脑）"
     }
   }
 
@@ -469,7 +477,7 @@ class DshWebActivity : ComponentActivity() {
         makeButton("扫码登录（扫电脑插件页二维码）", "#2563EB") { startQrScan() })
 
     rootLayout.addView(
-        makeButton("立即启动 / 重连内置 VPN 并重新检测", "#0D9488") {
+        makeButton("启动 / 重连用户态 Tailscale（免 VPN）", "#0D9488") {
           ensureVpnRunning(true)
           startProbe()
         })
@@ -988,7 +996,7 @@ class DshWebActivity : ComponentActivity() {
         lateinit var conn: HttpURLConnection
         var hops = 0
         while (true) {
-          val c = URL(currentUrl).openConnection() as HttpURLConnection
+          val c = openHttpConnection(currentUrl)
           c.instanceFollowRedirects = false
           c.connectTimeout = 20000
           c.readTimeout = 60000
@@ -1237,10 +1245,12 @@ class DshWebActivity : ComponentActivity() {
         FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-    when {
-      !loginUrl.isNullOrBlank() -> webView.loadUrl(loginUrl)
-      webView.url == null -> webView.loadUrl(serverBase() + "/")
-      else -> { /* 已有页面直接保留原状态 */ }
+    UserspaceProxy.applyWebViewProxy {
+      when {
+        !loginUrl.isNullOrBlank() -> webView.loadUrl(loginUrl)
+        webView.url == null -> webView.loadUrl(serverBase() + "/")
+        else -> { /* 已有页面直接保留原状态 */ }
+      }
     }
   }
 

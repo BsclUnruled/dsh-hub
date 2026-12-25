@@ -634,29 +634,23 @@ open class UninitializedApp : Application() {
     }
   }
 
+  /**
+   * Userspace Tailscale connect for DSH Hub: starts backend + tailnet connectivity without
+   * creating an Android VpnService tunnel, and exposes loopback SOCKS5 proxy for this app's WebView.
+   */
   fun startVPN() {
-    val intent = Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_START_VPN }
-    // FLAG_UPDATE_CURRENT ensures that if the intent is already pending, the existing intent will
-    // be updated rather than creating multiple redundant instances.
-    val pendingIntent =
-        PendingIntent.getForegroundService(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                PendingIntent.FLAG_IMMUTABLE, // FLAG_IMMUTABLE for Android 12+
-        )
+    startForegroundForLogin()
+    setWantRunning(true)
     try {
-      pendingIntent.send()
-    } catch (foregroundServiceStartException: IllegalStateException) {
-      TSLog.e(
-          TAG,
-          "startVPN hit ForegroundServiceStartNotAllowedException: $foregroundServiceStartException",
-      )
-    } catch (securityException: SecurityException) {
-      TSLog.e(TAG, "startVPN hit SecurityException: $securityException")
+      val port = UserspaceProxy.ensureProxy(this)
+      if (port > 0) {
+        UserspaceProxy.applyWebViewProxy {}
+        TSLog.d(TAG, "Userspace Tailscale connect started (SOCKS5 on 127.0.0.1:$port), no system VPN")
+      } else {
+        TSLog.e(TAG, "Userspace SOCKS5 proxy failed to start")
+      }
     } catch (e: Exception) {
-      TSLog.e(TAG, "startVPN hit exception: $e")
+      TSLog.e(TAG, "startVPN userspace exception: $e")
     }
   }
 
@@ -672,15 +666,7 @@ open class UninitializedApp : Application() {
   }
 
   fun restartVPN() {
-    val intent =
-        Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_RESTART_VPN }
-    try {
-      startService(intent)
-    } catch (illegalStateException: IllegalStateException) {
-      TSLog.e(TAG, "restartVPN hit IllegalStateException in startService(): $illegalStateException")
-    } catch (e: Exception) {
-      TSLog.e(TAG, "restartVPN hit exception in startService(): $e")
-    }
+    this.startVPN()
   }
 
   fun createNotificationChannel(id: String, name: String, description: String, importance: Int) {

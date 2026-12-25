@@ -90,6 +90,7 @@ dependencies {
   implementation(libs.androidx.core)
   implementation(libs.androidx.coreKtx)
   implementation(libs.androidx.browser)
+  implementation("androidx.webkit:webkit:1.10.0")
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.work.runtime)
   implementation(libs.androidx.work.runtimeKtx)

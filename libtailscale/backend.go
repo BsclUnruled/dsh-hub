@@ -426,6 +426,7 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	if err := ns.Start(lb); err != nil {
 		return nil, fmt.Errorf("startNetstack: %w", err)
 	}
+	appNetstack.Store(ns)
 	if b.logger != nil {
 		lb.SetLogUploader(b.logger)
 		lb.SetLogFlusher(b.logger.StartFlush)

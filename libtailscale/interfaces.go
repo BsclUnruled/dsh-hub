@@ -146,6 +146,11 @@ type Application interface {
 	// on every new ipn.Notify message. The returned NotificationManager
 	// allows the watcher to stop watching notifications.
 	WatchNotifications(mask int, cb NotificationCallback) NotificationManager
+
+	// StartLocalSocksProxy starts a loopback SOCKS5 proxy that reaches tailnet peers
+	// via userspace netstack without creating an Android VpnService tunnel, and
+	// returns its listening port on 127.0.0.1.
+	StartLocalSocksProxy() (int32, error)
 }
 
 // FileParts is an array of multiple FileParts.
