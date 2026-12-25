@@ -472,12 +472,102 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const DL_BTN_CLASS = 'dsh-mql-dl-btn'
+    const DL_WIDE_CLASS = 'dsh-mql-dl-wide'
+    const DL_CSS = [
+      `.${DL_BTN_CLASS}{width:28px;height:28px;color:var(--dsw-alias-label-secondary);border-radius:var(--dsw-radius-sm);cursor:pointer;background:transparent;border:none;flex:none;justify-content:center;align-items:center;padding:6px;line-height:1;display:inline-flex;box-sizing:border-box;text-decoration:none}`,
+      `.${DL_BTN_CLASS} svg{width:15px;height:15px;display:block}`,
+      `.${DL_BTN_CLASS}:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}`,
+      `@media (hover:hover){.${DL_BTN_CLASS}:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}}`,
+      `.${DL_WIDE_CLASS}{display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.35));background:var(--dsw-alias-bg-layer-1, transparent);color:var(--dsw-alias-label-primary, inherit);font-size:13px;cursor:pointer;margin:8px 0}`,
+    ].join('')
+
+    function downloadAbsPath(abs) {
+      const name = String(abs).split('/').filter(Boolean).pop() || 'download'
+      const full = new URL('/api/mobile-qr/download', window.location.origin)
+      full.searchParams.set('path', abs)
+      full.searchParams.set('filename', name)
+      if (window.__dshDownloadBridge && typeof window.__dshDownloadBridge.downloadUrl === 'function') {
+        window.__dshDownloadBridge.downloadUrl(full.href, name)
+        return
+      }
+      const a = document.createElement('a')
+      a.href = full.href
+      a.download = name
+      a.style.display = 'none'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    }
+
+    function DownloadIconSvg() {
+      return React.createElement(
+        'svg',
+        { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        React.createElement('path', { d: 'M12 3.5v11m0 0l-4.25-4.25M12 14.5l4.25-4.25M4 16.5v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2' }),
+      )
+    }
+
+    function PreviewDownloadButton(props) {
+      const abs = props && typeof props.absolutePath === 'string' ? props.absolutePath : ''
+      if (!abs) return null
+      const label = (typeof navigator !== 'undefined' && String(navigator.language || '').toLowerCase().startsWith('zh')) ? '下载到手机' : 'Download to phone'
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: DL_BTN_CLASS,
+          title: label,
+          'aria-label': label,
+          'data-mobile-qr-download': '1',
+          onClick: (ev) => { if (ev) { ev.preventDefault(); ev.stopPropagation() } downloadAbsPath(abs) },
+        },
+        DownloadIconSvg(),
+      )
+    }
+
+    function UnpreviewableDownloadButton(props) {
+      const abs = props && typeof props.absolutePath === 'string' ? props.absolutePath : ''
+      if (!abs) return null
+      const label = (typeof navigator !== 'undefined' && String(navigator.language || '').toLowerCase().startsWith('zh')) ? '下载文件到手机' : 'Download file'
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          className: DL_WIDE_CLASS,
+          'data-mobile-qr-unpreviewable-download': '1',
+          onClick: (ev) => { if (ev) { ev.preventDefault(); ev.stopPropagation() } downloadAbsPath(abs) },
+        },
+        DownloadIconSvg(),
+        React.createElement('span', null, label),
+      )
+    }
+
     const name = 'dsh-mobile-qr-login'
     const inject = ['slots']
 
     function apply(ctx) {
       ctx.slots.inject('plugins.bundle.config', () =>
         ctx.slots.register({ name: 'plugins.bundle.config', key: 'dsh-mobile-qr-login' }, MobileQrConfig),
+      )
+      ctx.effect(() => {
+        const style = document.createElement('style')
+        style.dataset.plugin = 'dsh-mobile-qr-login-download'
+        style.textContent = DL_CSS
+        document.head.append(style)
+        return () => { style.remove() }
+      }, 'dsh-mobile-qr-login: download button styles')
+      ctx.slots.inject('sidebar.right.tab.document.actions', () =>
+        ctx.slots.register(
+          { name: 'sidebar.right.tab.document.actions', id: 'mobile-qr-preview-download', order: 20 },
+          PreviewDownloadButton,
+        ),
+      )
+      ctx.slots.inject('sidebar.right.tab.document.unpreviewable', () =>
+        ctx.slots.register(
+          { name: 'sidebar.right.tab.document.unpreviewable', id: 'mobile-qr-unpreviewable-download', order: 20 },
+          UnpreviewableDownloadButton,
+        ),
       )
     }
 

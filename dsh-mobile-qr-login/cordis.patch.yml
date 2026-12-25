@@ -1,3 +1,12 @@
 - insert:
     - id: mobile-qr-login
       name: dsh-mobile-qr-login
+
+# 插件启用时：向 connection.trustedHosts 追加一个非回环项，使官方 dsh-host-directory-picker-auto
+# 自动选用官方内置的网页版选目录后端（browse）而非电脑屏幕上的 zenity 原生弹窗。
+# 关闭/禁用本插件（自身 entry disabled: true）时：此表达式自动不追加该参数，还原原 trustedHosts。
+# 卸载/移除本插件 bundle 时：本 patch 文件不再参与合成，配置完全不留痕。
+- id: connection
+  inject: [webStartup]
+  config:
+    trustedHosts: !!js "(function(){ try { const all = Array.from(ctx.loader.entries()); const x = all.find(e => (e.options && e.options.id) === 'mobile-qr-login'); const on = x ? !x.disabled : false; const base = (ctx.webStartup && Array.isArray(ctx.webStartup.trustedHosts)) ? ctx.webStartup.trustedHosts : []; return on ? ['dsh-mobile-remote'].concat(base) : base.slice(); } catch (_err) { const base = (ctx.webStartup && Array.isArray(ctx.webStartup.trustedHosts)) ? ctx.webStartup.trustedHosts : []; return base.slice(); } })()"
