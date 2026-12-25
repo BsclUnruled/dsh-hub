@@ -11,11 +11,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"tailscale.com/ipn/ipnlocal"
 	"tailscale.com/wgengine/netstack"
 )
 
 var (
-	appNetstack atomic.Pointer[netstack.Impl]
+	appNetstack      atomic.Pointer[netstack.Impl]
+	appLocalBackend  atomic.Pointer[ipnlocal.LocalBackend]
 	socksMu     sync.Mutex
 	socksLn     net.Listener
 	socksPort   int32
@@ -178,7 +180,31 @@ func dialViaUserspace(host string, port int) (net.Conn, error) {
 		if ns == nil {
 			return nil, &net.AddrError{Err: "tailscale netstack not ready", Addr: ip.String()}
 		}
-		return ns.DialContextTCP(ctx, netip.AddrPortFrom(ip, uint16(port)))
+		dst := netip.AddrPortFrom(ip, uint16(port))
+		var src netip.Addr
+		if lb := appLocalBackend.Load(); lb != nil {
+			if nm := lb.NetMapNoPeers(); nm != nil {
+				for _, addr := range nm.GetAddresses().All() {
+					a := addr.Addr()
+					if (a.Is6() && dst.Addr().Is6()) || (a.Is4() && dst.Addr().Is4()) {
+						src = a
+						break
+					}
+				}
+			}
+		}
+		if src.IsValid() {
+			c, err := ns.DialContextTCPWithBind(ctx, src, dst)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}
+		c, err := ns.DialContextTCP(ctx, dst)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
 	}
 
 	if ip, err := netip.ParseAddr(host); err == nil {
