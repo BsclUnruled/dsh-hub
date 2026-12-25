@@ -4,10 +4,12 @@ package com.tailscale.ipn
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.Context
 import android.content.IntentFilter
 import android.content.RestrictionsManager
 import android.content.SharedPreferences
