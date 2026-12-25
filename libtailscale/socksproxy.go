@@ -187,7 +187,7 @@ func dialViaUserspace(host string, port int) (net.Conn, error) {
 		}
 	} else {
 		// Domain name: resolve and use netstack if it resolves to a tailnet IP (e.g. MagicDNS).
-		ips, rerr := net.DefaultResolver.LookupIPAddr(ctx, "ip", host)
+		ips, rerr := net.DefaultResolver.LookupIPAddr(ctx, host)
 		if rerr == nil {
 			for _, a := range ips {
 				if ip, ok := netip.AddrFromSlice(a.IP); ok {
