@@ -992,7 +992,7 @@ class DshWebActivity : ComponentActivity() {
       var temp: File? = null
       var activeConn: HttpURLConnection? = null
       try {
-        var currentUrl = url
+        var currentUrl: String = url.orEmpty()
         lateinit var conn: HttpURLConnection
         var hops = 0
         while (true) {

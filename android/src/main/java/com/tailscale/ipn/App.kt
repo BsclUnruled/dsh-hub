@@ -640,9 +640,10 @@ open class UninitializedApp : Application() {
    */
   fun startVPN() {
     startForegroundForLogin()
-    setWantRunning(true)
+    val app = App.get()
+    app.setWantRunning(true)
     try {
-      val port = UserspaceProxy.ensureProxy(this)
+      val port = UserspaceProxy.ensureProxy(app)
       if (port > 0) {
         UserspaceProxy.applyWebViewProxy {}
         TSLog.d(TAG, "Userspace Tailscale connect started (SOCKS5 on 127.0.0.1:$port), no system VPN")
