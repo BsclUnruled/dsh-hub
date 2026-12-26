@@ -378,6 +378,252 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function GateEmailPanel() {
+      const [form, setForm] = React.useState({ enabled: false, autoTunnel: false, email: '', domain: '', sender: '', smtpPass: '', cloudflaredPath: '', namedTunnelUuid: '', namedTunnelCredentialsFile: '' })
+      const [meta, setMeta] = React.useState({ hasSmtpPass: false, smtpHost: '', ready: false, tunnel: null })
+      const [status, setStatus] = React.useState({ loading: true, saving: false, msg: '', err: '' })
+
+      React.useEffect(() => {
+        let cancelled = false
+        fetch('/api/mobile-qr/gate-config', { cache: 'no-store', credentials: 'same-origin' })
+          .then(async (res) => {
+            let body = null
+            try { body = await res.json() } catch { /* ignore */ }
+            if (!res.ok) throw new Error((body && body.error) || `读取设置失败 (HTTP ${res.status})`)
+            return body
+          })
+          .then((b) => {
+            if (cancelled) return
+            setForm({
+              enabled: !!b.enabled,
+              autoTunnel: !!b.autoTunnel,
+              email: b.email || b.receiver || '',
+              domain: b.domain || '',
+              sender: b.sender || '',
+              smtpPass: '',
+              cloudflaredPath: b.cloudflaredPath || '',
+              namedTunnelUuid: b.namedTunnelUuid || '',
+              namedTunnelCredentialsFile: b.namedTunnelCredentialsFile || '',
+            })
+            setMeta({ hasSmtpPass: !!b.hasSmtpPass, smtpHost: b.smtpHost || '', ready: !!b.ready, tunnel: b.tunnel || null })
+            setStatus({ loading: false, saving: false, msg: '', err: '' })
+          })
+          .catch((err) => {
+            if (cancelled) return
+            setStatus({ loading: false, saving: false, msg: '', err: String((err && err.message) || err) })
+          })
+        return () => { cancelled = true }
+      }, [])
+
+      const inputStyle = {
+        width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '8px 10px', fontSize: 14,
+        borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,0.35))',
+        background: 'var(--dsw-alias-bg-base, transparent)', color: 'inherit', outline: 'none',
+      }
+      const labelStyle = { display: 'block', fontSize: 13, fontWeight: 500, marginTop: 12 }
+      const checkboxLabelStyle = { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer', marginTop: 8 }
+
+      const onSave = () => {
+        if (status.saving) return
+        setStatus({ loading: false, saving: true, msg: '', err: '' })
+        const payload = {
+          enabled: form.enabled,
+          autoTunnel: form.autoTunnel,
+          email: form.email.trim(),
+          domain: form.domain.trim(),
+          cloudflaredPath: form.cloudflaredPath.trim(),
+          namedTunnelUuid: form.namedTunnelUuid.trim(),
+          namedTunnelCredentialsFile: form.namedTunnelCredentialsFile.trim(),
+        }
+        if (form.sender.trim()) payload.sender = form.sender.trim()
+        if (form.smtpPass.trim()) payload.smtpPass = form.smtpPass.trim()
+        fetch('/api/mobile-qr/gate-config', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+          .then(async (res) => {
+            let body = null
+            try { body = await res.json() } catch { /* ignore */ }
+            if (!res.ok) throw new Error((body && body.error) || `保存失败 (HTTP ${res.status})`)
+            return body
+          })
+          .then((b) => {
+            setForm({
+              enabled: !!b.enabled,
+              autoTunnel: !!b.autoTunnel,
+              email: b.email || b.receiver || '',
+              domain: b.domain || '',
+              sender: b.sender || '',
+              smtpPass: '',
+              cloudflaredPath: b.cloudflaredPath || '',
+              namedTunnelUuid: b.namedTunnelUuid || '',
+              namedTunnelCredentialsFile: b.namedTunnelCredentialsFile || '',
+            })
+            setMeta({ hasSmtpPass: !!b.hasSmtpPass, smtpHost: b.smtpHost || '', ready: !!b.ready, tunnel: b.tunnel || null })
+            setStatus({
+              loading: false, saving: false,
+              msg: b.domain ? `已保存并即时生效。固定域名：https://${b.domain}` : '已保存并即时生效（无需重启 DSH）。',
+              err: '',
+            })
+          })
+          .catch((err) => {
+            setStatus({ loading: false, saving: false, msg: '', err: String((err && err.message) || err) })
+          })
+      }
+
+      return React.createElement(
+        'section',
+        {
+          style: {
+            margin: '12px 0', padding: '18px 20px', borderRadius: 12,
+            border: '1px solid var(--dsw-alias-border-l1, rgba(127,127,127,0.22))',
+            background: 'var(--dsw-alias-bg-layer-1, var(--dsw-alias-background, rgba(127,127,127,0.05)))',
+            color: 'var(--dsw-alias-label-primary, inherit)', maxWidth: 460,
+          },
+        },
+        React.createElement('h3', { style: { margin: '0 0 10px', fontSize: 16, fontWeight: 600 } }, '邮箱安全门与访问域名'),
+        React.createElement(
+          'p',
+          { style: { margin: '0 0 12px', fontSize: 12, lineHeight: 1.6, color: 'var(--dsw-alias-label-secondary, rgba(127,127,127,0.95))' } },
+          '填写你的邮箱即可接收登录验证码和隧道域名通知。域名可选：填固定域名走命名隧道（永不变化），留空则走临时随机隧道。',
+        ),
+        React.createElement(
+          'label',
+          { style: checkboxLabelStyle },
+          React.createElement('input', {
+            type: 'checkbox', checked: form.enabled,
+            onChange: (e) => setForm((prev) => ({ ...prev, enabled: !!(e && e.target && e.target.checked) })),
+          }),
+          React.createElement('span', null, '启用邮箱验证码门'),
+        ),
+        React.createElement(
+          'label',
+          { style: checkboxLabelStyle },
+          React.createElement('input', {
+            type: 'checkbox', name: 'autoTunnel', checked: form.autoTunnel,
+            onChange: (e) => setForm((prev) => ({ ...prev, autoTunnel: !!(e && e.target && e.target.checked) })),
+          }),
+          React.createElement('span', null, '自动拉起 Cloudflare 隧道（保存后立即生效）'),
+        ),
+        React.createElement(
+          'label',
+          { style: labelStyle },
+          'email（机主邮箱）',
+          React.createElement('input', {
+            type: 'email', name: 'email', autoComplete: 'off', placeholder: '例如 you@qq.com（收验证码与域名通知）',
+            value: form.email,
+            onChange: (e) => setForm((prev) => ({ ...prev, email: String((e && e.target && e.target.value) || '') })),
+            style: inputStyle,
+          }),
+        ),
+        React.createElement(
+          'label',
+          { style: labelStyle },
+          'domain（可选固定域名）',
+          React.createElement('input', {
+            type: 'text', name: 'domain', autoComplete: 'off', spellcheck: false,
+            placeholder: '可选：例如 dsh.example.com（留空则使用随机临时域名）',
+            value: form.domain,
+            onChange: (e) => setForm((prev) => ({ ...prev, domain: String((e && e.target && e.target.value) || '') })),
+            style: inputStyle,
+          }),
+        ),
+        React.createElement(
+          'details',
+          { style: { marginTop: 14, fontSize: 12, color: 'var(--dsw-alias-label-secondary, #888)' } },
+          React.createElement('summary', { style: { cursor: 'pointer', userSelect: 'none' } }, '高级设置（SMTP 发件账号 / 授权码 / 程序路径，可选）'),
+          React.createElement(
+            'div',
+            { style: { color: 'var(--dsw-alias-label-primary, inherit)' } },
+            React.createElement(
+              'label',
+              { style: labelStyle },
+              'SMTP 发件邮箱（可选，默认同发件配置）',
+              React.createElement('input', {
+                type: 'email', name: 'sender', autoComplete: 'off', placeholder: '留空则沿用本地已配置的发件账号',
+                value: form.sender,
+                onChange: (e) => setForm((prev) => ({ ...prev, sender: String((e && e.target && e.target.value) || '') })),
+                style: inputStyle,
+              }),
+            ),
+            React.createElement(
+              'label',
+              { style: labelStyle },
+              'SMTP 授权码（不是邮箱登录密码）',
+              React.createElement('input', {
+                type: 'password', name: 'smtpPass', autoComplete: 'new-password',
+                placeholder: meta.hasSmtpPass ? '已保存授权码（留空则不修改）' : '输入邮箱 SMTP 授权码',
+                value: form.smtpPass,
+                onChange: (e) => setForm((prev) => ({ ...prev, smtpPass: String((e && e.target && e.target.value) || '') })),
+                style: inputStyle,
+              }),
+            ),
+            React.createElement(
+              'label',
+              { style: labelStyle },
+              'cloudflared 可执行文件完整路径',
+              React.createElement('input', {
+                type: 'text', name: 'cloudflaredPath', autoComplete: 'off', spellcheck: false,
+                placeholder: '/home/.../cloudflared 或 cloudflared',
+                value: form.cloudflaredPath,
+                onChange: (e) => setForm((prev) => ({ ...prev, cloudflaredPath: String((e && e.target && e.target.value) || '') })),
+                style: inputStyle,
+              }),
+            ),
+            React.createElement(
+              'label',
+              { style: labelStyle },
+              '命名隧道 UUID（domain 模式使用）',
+              React.createElement('input', {
+                type: 'text', name: 'namedTunnelUuid', autoComplete: 'off', spellcheck: false,
+                placeholder: 'cloudflared tunnel create 返回的 UUID',
+                value: form.namedTunnelUuid || '',
+                onChange: (e) => setForm((prev) => ({ ...prev, namedTunnelUuid: String((e && e.target && e.target.value) || '') })),
+                style: inputStyle,
+              }),
+            ),
+            React.createElement(
+              'label',
+              { style: labelStyle },
+              '命名隧道凭证文件路径（credentials-file）',
+              React.createElement('input', {
+                type: 'text', name: 'namedTunnelCredentialsFile', autoComplete: 'off', spellcheck: false,
+                placeholder: '/home/你的用户名/.cloudflared/<UUID>.json',
+                value: form.namedTunnelCredentialsFile || '',
+                onChange: (e) => setForm((prev) => ({ ...prev, namedTunnelCredentialsFile: String((e && e.target && e.target.value) || '') })),
+                style: inputStyle,
+              }),
+            ),
+          ),
+        ),
+        meta.tunnel && (form.autoTunnel || form.domain)
+          ? React.createElement(
+              'div',
+              { style: { marginTop: 12, fontSize: 12, lineHeight: 1.5, color: meta.tunnel.url ? 'var(--dsw-alias-state-success-primary, #1a7f37)' : 'var(--dsw-alias-label-secondary)' } },
+              meta.tunnel.url
+                ? `当前隧道（${meta.tunnel.mode === 'named' ? '命名隧道' : '临时隧道'}）：${meta.tunnel.url}`
+                : (meta.tunnel.running ? '隧道进程运行中，正在连接…' : (meta.tunnel.lastError || '隧道当前未运行')),
+            )
+          : null,
+        status.err ? React.createElement('div', { role: 'alert', style: { marginTop: 10, fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #d93025)' } }, status.err) : null,
+        status.msg ? React.createElement('div', { role: 'status', style: { marginTop: 10, fontSize: 12, color: 'var(--dsw-alias-state-success-primary, #1a7f37)' } }, status.msg) : null,
+        React.createElement(
+          'button',
+          {
+            type: 'button', disabled: status.loading || status.saving, onClick: onSave,
+            style: {
+              marginTop: 14, padding: '8px 18px', borderRadius: 8, border: 'none',
+              background: 'var(--dsw-alias-button-primary-fill, #2563eb)', color: 'var(--dsw-alias-button-primary-label, #fff)',
+              fontSize: 14, cursor: status.saving ? 'wait' : 'pointer', opacity: (status.loading || status.saving) ? 0.65 : 1,
+            },
+          },
+          status.loading ? '加载中…' : (status.saving ? '保存中…' : '保存设置'),
+        ),
+      )
+    }
+
     function MobileQrConfig({ view }) {
       if (view === 'summary') return null
       const [state, setState] = React.useState({ loading: true, url: '', error: '', info: null })
@@ -405,7 +651,7 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [nonce])
 
-      return React.createElement(
+      const qrCard = React.createElement(
         'section',
         {
           style: {
@@ -444,7 +690,7 @@ window.__ModuleLoader__.load({
             ? React.createElement('div', { style: { fontSize: 11, fontFamily: 'monospace', color: 'var(--dsw-alias-label-tertiary, #888)', overflowWrap: 'anywhere', maxWidth: 400 } }, state.url)
             : null,
           state.info && state.info.proxyRunning
-            ? React.createElement('div', { style: { fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-state-success-primary, #1a7f37)', overflowWrap: 'anywhere' } }, `内置反代运行中：${state.info.proxyUrl}（手机 App 服务器地址填此地址）`)
+            ? React.createElement('div', { style: { fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-state-success-primary, #1a7f37)', overflowWrap: 'anywhere' } }, `内置反代运行中：${Array.isArray(state.info.proxyUrls) && state.info.proxyUrls.length ? state.info.proxyUrls.join('、') : state.info.proxyUrl}（CF 隧道请指向 127.0.0.1 回环监听端口；App 中域名栏请填 HTTPS 代理域名，下方二维码扫码仅提取 token）`)
             : null,
           state.info && !state.info.proxyRunning
             ? React.createElement('div', { style: { fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-state-error-primary, #d93025)' } }, `内置反代未运行${state.info.proxyError ? `（${state.info.proxyError}）` : ''}，二维码已回退为当前页面地址`)
@@ -470,6 +716,7 @@ window.__ModuleLoader__.load({
           ),
         ),
       )
+      return React.createElement('div', null, qrCard, React.createElement(GateEmailPanel))
     }
 
     const DL_BTN_CLASS = 'dsh-mql-dl-btn'

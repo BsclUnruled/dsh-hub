@@ -1,7 +1,7 @@
 {
   "name": "dsh-mobile-qr-login",
-  "version": "0.4.2",
-  "description": "Mobile token-login QR code plus built-in Tailscale reverse proxy for DSH (Host/Origin trust-fence safe)",
+  "version": "0.4.10",
+  "description": "QR token login, hardened reverse proxy with email OTP gate, Cloudflare named-tunnel management, and streaming file download",
   "license": "MIT",
   "type": "module",
   "main": "index.js",
@@ -12,9 +12,12 @@
   },
   "files": [
     "index.js",
+    "mail-gate.js",
+    "tunnel-manager.js",
     "client.js",
     "cordis.patch.yml",
     "README.md",
+    "INSTALL.md",
     "AGENT-TAILSCALE-SETUP.md",
     "LICENSE"
   ],
@@ -42,5 +45,9 @@
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public"
+  },
+  "dependencies": {
+    "nodemailer": "11.4.0",
+    "rate-limiter-flexible": "11.9.0"
   }
 }
