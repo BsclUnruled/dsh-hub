@@ -408,8 +408,9 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 		return nil, fmt.Errorf("netstack.Create: %w", err)
 	}
 	sys.Set(ns)
-	ns.ProcessLocalIPs = false // let Android kernel handle it; VpnBuilder sets this up
-	ns.ProcessSubnets = true   // for Android-being-an-exit-node support
+	ns.ProcessLocalIPs = false              // let Android kernel handle it; VpnBuilder sets this up
+	ns.ProcessSubnets = true                // for Android-being-an-exit-node support
+	ns.CheckLocalTransportEndpoints = true // handle replies to userspace outbound connections when no kernel TUN is used
 	sys.NetstackRouter.Set(true)
 	if w, ok := sys.Tun.GetOK(); ok {
 		w.Start()
@@ -426,6 +427,8 @@ func (a *App) newBackend(dataDir string, appCtx AppContext, store *stateStore,
 	if err := ns.Start(lb); err != nil {
 		return nil, fmt.Errorf("startNetstack: %w", err)
 	}
+	appNetstack.Store(ns)
+	appLocalBackend.Store(lb)
 	if b.logger != nil {
 		lb.SetLogUploader(b.logger)
 		lb.SetLogFlusher(b.logger.StartFlush)

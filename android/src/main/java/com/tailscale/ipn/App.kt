@@ -4,10 +4,12 @@ package com.tailscale.ipn
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.Context
 import android.content.IntentFilter
 import android.content.RestrictionsManager
 import android.content.SharedPreferences
@@ -623,41 +625,18 @@ open class UninitializedApp : Application() {
    * user completes auth in the browser.
    */
   fun startForegroundForLogin() {
-    val intent =
-        Intent(this, IPNService::class.java).apply {
-          action = IPNService.ACTION_START_FOREGROUND_ONLY
-        }
-    try {
-      startForegroundService(intent)
-    } catch (e: Exception) {
-      TSLog.e(TAG, "startForegroundForLogin hit exception: $e")
-    }
+    // DSH Hub runs userspace Tailscale inside the app process without any foreground service notification.
   }
 
   fun startVPN() {
-    val intent = Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_START_VPN }
-    // FLAG_UPDATE_CURRENT ensures that if the intent is already pending, the existing intent will
-    // be updated rather than creating multiple redundant instances.
-    val pendingIntent =
-        PendingIntent.getForegroundService(
-            this,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                PendingIntent.FLAG_IMMUTABLE, // FLAG_IMMUTABLE for Android 12+
-        )
+    // DSH Hub now connects to Cloudflare tunnel domains over direct HTTPS only.
+    // Intentionally do NOT call App.get() here: App.get() initializes libtailscale.
     try {
-      pendingIntent.send()
-    } catch (foregroundServiceStartException: IllegalStateException) {
-      TSLog.e(
-          TAG,
-          "startVPN hit ForegroundServiceStartNotAllowedException: $foregroundServiceStartException",
-      )
-    } catch (securityException: SecurityException) {
-      TSLog.e(TAG, "startVPN hit SecurityException: $securityException")
-    } catch (e: Exception) {
-      TSLog.e(TAG, "startVPN hit exception: $e")
-    }
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      nm.cancel(STATUS_NOTIFICATION_ID)
+    } catch (_: Exception) {}
+    UserspaceProxy.clearWebViewProxy {}
+    TSLog.d(TAG, "HTTPS direct mode enabled; Tailscale/VPN start skipped")
   }
 
   fun stopVPN() {
@@ -672,15 +651,7 @@ open class UninitializedApp : Application() {
   }
 
   fun restartVPN() {
-    val intent =
-        Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_RESTART_VPN }
-    try {
-      startService(intent)
-    } catch (illegalStateException: IllegalStateException) {
-      TSLog.e(TAG, "restartVPN hit IllegalStateException in startService(): $illegalStateException")
-    } catch (e: Exception) {
-      TSLog.e(TAG, "restartVPN hit exception in startService(): $e")
-    }
+    this.startVPN()
   }
 
   fun createNotificationChannel(id: String, name: String, description: String, importance: Int) {
@@ -695,7 +666,7 @@ open class UninitializedApp : Application() {
       hideDisconnectAction: Boolean,
       exitNodeName: String? = null,
   ) {
-    notifyStatus(buildStatusNotification(vpnRunning, hideDisconnectAction, exitNodeName))
+    // DSH Hub: userspace mode intentionally does not publish Tailscale connect/disconnect status notifications.
   }
 
   fun notifyStatus(notification: Notification) {
@@ -720,51 +691,30 @@ open class UninitializedApp : Application() {
       hideDisconnectAction: Boolean,
       exitNodeName: String? = null,
   ): Notification {
-    val title = getString(if (vpnRunning) R.string.connected else R.string.not_connected)
-    val message =
-        if (vpnRunning && exitNodeName != null) {
-          getString(R.string.using_exit_node, exitNodeName)
-        } else null
-    val icon = if (vpnRunning) R.drawable.ic_notification else R.drawable.ic_notification_disabled
-    val action =
-        if (vpnRunning) IPNReceiver.INTENT_DISCONNECT_VPN else IPNReceiver.INTENT_CONNECT_VPN
-    val actionLabel = getString(if (vpnRunning) R.string.disconnect else R.string.connect)
-    val buttonIntent = Intent(this, IPNReceiver::class.java).apply { this.action = action }
-    val pendingButtonIntent: PendingIntent =
-        PendingIntent.getBroadcast(
-            this,
-            0,
-            buttonIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    val intent =
-        Intent(this, MainActivity::class.java).apply {
-          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
-    val pendingIntent: PendingIntent =
-        PendingIntent.getActivity(
-            this,
-            1,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    val builder =
-        NotificationCompat.Builder(this, STATUS_CHANNEL_ID)
-            .setSmallIcon(icon)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setAutoCancel(!vpnRunning)
-            .setOnlyAlertOnce(!vpnRunning)
-            .setOngoing(false)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentIntent(pendingIntent)
-    if (!vpnRunning || !hideDisconnectAction) {
-      builder.addAction(
-          NotificationCompat.Action.Builder(0, actionLabel, pendingButtonIntent).build(),
-      )
-    }
-    return builder.build()
+    // Neutral foreground-service placeholder only: no Tailscale connection state or buttons.
+    val minChannelId = STATUS_CHANNEL_ID + "_neutral_min"
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    nm.createNotificationChannel(
+        NotificationChannel(minChannelId, "DSH 后台运行", NotificationManager.IMPORTANCE_MIN)
+    )
+    nm.cancel(STATUS_NOTIFICATION_ID)
+    val openIntent = Intent(this, DshWebActivity::class.java)
+    val pi = PendingIntent.getActivity(
+        this,
+        7,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    return NotificationCompat.Builder(this, minChannelId)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle("DSH 后台服务")
+        .setContentText(null)
+        .setOngoing(false)
+        .setAutoCancel(true)
+        .setSilent(true)
+        .setPriority(NotificationCompat.PRIORITY_MIN)
+        .setContentIntent(pi)
+        .build()
   }
 
   fun getIsClientLoggingEnabled(): Boolean {

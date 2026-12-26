@@ -92,9 +92,8 @@ open class IPNService : VpnService(), libtailscale.IPNService {
           // (potentially due to OOM).
           if (UninitializedApp.get().isAbleToStartVPN()) {
             showForegroundNotification()
-            App.get()
-            Libtailscale.requestVPN(this)
-            START_STICKY
+            App.get().setWantRunning(true)
+            START_NOT_STICKY
           } else {
             START_NOT_STICKY
           }

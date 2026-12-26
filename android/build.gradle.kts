@@ -33,7 +33,7 @@ android {
         "USE_GOOGLE_DNS_FALLBACK",
         getLocalProperty("tailscale.useGoogleDnsFallback", "true"),
     )
-    val defaultDshUrl = (System.getenv("DEFAULT_DSH_URL") ?: "http://100.64.0.1:3081").replace("\"", "")
+    val defaultDshUrl = (System.getenv("DEFAULT_DSH_URL") ?: "").replace("\"", "")
     buildConfigField("String", "DEFAULT_DSH_SERVER", "\"$defaultDshUrl\"")
   }
 
@@ -90,6 +90,7 @@ dependencies {
   implementation(libs.androidx.core)
   implementation(libs.androidx.coreKtx)
   implementation(libs.androidx.browser)
+  implementation("androidx.webkit:webkit:1.10.0")
   implementation(libs.androidx.security.crypto)
   implementation(libs.androidx.work.runtime)
   implementation(libs.androidx.work.runtimeKtx)
