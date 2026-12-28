@@ -1,6 +1,6 @@
 {
   "name": "dsh-mobile-qr-login",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "QR token login, hardened reverse proxy with email OTP gate, Cloudflare named-tunnel management, and streaming file download",
   "license": "MIT",
   "type": "module",

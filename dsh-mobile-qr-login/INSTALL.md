@@ -106,7 +106,7 @@ cloudflared tunnel route dns my-dsh dsh.example.com
 - 外部通过代理端口（含公网隧道域名）访问时，先看到「进入前的安全验证」页面；输入验证码前 **所有 DSH 页面、RPC API、WebSocket 一律被网关拦截，不会转发给 DSH 本体**。
 - 发件/收件关系：网页端只显示打码后的收件邮箱（如 `y***@qq.com`），访客只能点「发送验证码」和「输入验证码」，**不能填写任意收件邮箱**（防止被滥用成垃圾邮件转发器）。
 - 防爆破/防刷：验证码 10 分钟过期、单次使用作废、连错 5 次作废；按 IP 与全局限流（发送：每 IP 3 次/分、全局 6 封/10 分；验证：每 IP 8 次/5 分，超限锁 15 分钟）。
-- 网关 Cookie：`dsh-gw-auth`，HMAC-SHA256 签名、`HttpOnly`、`SameSite=Strict`（HTTPS 下带 `Secure`），默认有效期 30 天。
+- 网关 Cookie：`dsh-gw-auth`，HMAC-SHA256 签名、`HttpOnly`、`SameSite=Strict`（HTTPS 下带 `Secure`），默认与单次 DSH 运行绑定，DSH 关闭重启即失效（最长 24 小时浏览器保留期）。
 
 ---
 
@@ -115,7 +115,7 @@ cloudflared tunnel route dns my-dsh dsh.example.com
 1. 电脑端保持命名隧道与插件运行（可用公网网络/手机 4G 直接访问 `https://dsh.example.com` 验证，应看到邮箱验证码页）。
 2. 手机 App「手动填写代理域名」填入 `https://dsh.example.com`，点「保存并连接」（**只需填这一次，以后不变**）。
 3. 在邮箱验证码页发送验证码 → 去邮箱拿 6 位数字 → 填入点「验证并进入」。
-4. 回到 App 的扫码功能，扫电脑 DSH 插件详情页的登录二维码：App 只提取 `token`，使用当前代理域名登录 DSH（Cookie 在 30 天内免重复扫码）。
+4. 回到 App 的扫码功能，扫电脑 DSH 插件详情页的登录二维码：App 只提取 `token`，使用当前代理域名登录 DSH（DSH 本体登录 Cookie 免重复扫码（外层邮箱门禁按每次 DSH 运行重新验证））。
 
 ---
 
@@ -128,3 +128,7 @@ cloudflared tunnel route dns my-dsh dsh.example.com
 - **如果 SMTP 配错导致邮箱门 503 把自己也拦住（设计为“失败关闭”，绝不误放外人也绝不放行）**：
   在电脑本机直接打开 `~/.dsh/mobile-qr-gate.json`，将 `"enabled"` 改为 `false`，保存后重启 DSH 即可关闭邮箱门；之后去插件设置页改好 SMTP 授权码再打开。
 - **卸载零残留**：禁用或卸载插件时，`cordis.patch.yml` 的选目录联动自动还原，插件托管的 `cloudflared` 子进程与定时器全部终止清理，活跃 WebSocket 强制断开。
+
+### 补充说明（v0.4.11 起）：门禁票随 DSH 重启过期
+- 从 `0.4.11` 起，邮箱门默认采用“单次运行绑定”：每次 DSH 启动时插件会自动向你的 `email` 邮箱发送一封包含当前域名地址和 6 位启动验证码的邮件，同时上一次运行签发的所有门禁 Cookie 立即失效。
+- 因此每次重启 DSH 后，手机端都需要重新验证一次邮箱码（可以直接用启动邮件里的验证码，若超过 10 分钟过期则在页面点「发送验证码」取新码）。网关验证通过后仍需 DSH 自身的登录 Cookie / 扫码 token 登录（DSH 登录 Cookie 不随网关规则失效，一般不需要重新扫码）。

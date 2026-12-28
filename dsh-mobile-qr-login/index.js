@@ -546,29 +546,44 @@ export function apply(ctx, config = {}) {
     externalIsHttps: (req) => getExternalProtocol(req) === 'https',
   })
 
-  function buildDomainEmailContent(url) {
-    const u = new URL(url)
-    const subj = `DSH 代理新域名已就绪：${u.host}`
-    const text = [
-      '你的 DSH 反向代理与 Cloudflare 隧道已启动，最新 HTTPS 代理地址为：',
-      '',
-      url,
-      '',
-      '使用方法：手机打开 DSH App 的域名设置页，在「手动填写代理域名」栏填入上面的 https 地址并保存连接。',
-      '如果开启了邮箱安全门，首次访问时验证码会发到本收件邮箱（本邮件仅包含域名地址，不含任何 token 或 Cookie）。',
-    ].join('\n')
-    const html = `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.7;color:#0f172a;padding:16px"><h3 style="margin:0 0 12px">DSH 代理新域名已就绪</h3><p>手机 App 手动代理域名栏请填入以下地址：</p><p style="font-size:18px;font-weight:700;word-break:break-all;background:#f1f5f9;padding:12px;border-radius:8px"><a href="${url}" style="color:#2563eb;text-decoration:none">${url}</a></p><p style="color:#64748b;font-size:13px">验证邮箱时验证码会发至本收件邮箱。本邮件只包含域名地址，不包含任何 token 或 Cookie。</p></div>`
-    return { subject: subj, text, html }
+  // Startup verification email coordinator: at most ONE successful startup verification email per DSH run
+  // (tunnel reconnects do NOT re-send; transient SMTP failures retry up to 4 times spaced 30s apart).
+  let startupMailSent = false
+  let startupMailInFlight = false
+  let startupMailAttempts = 0
+  let startupMailTimer = null
+  let startupMailFallbackTimer = null
+  let startupMailUrl = ''
+  let startupStopped = false
+
+  function sendStartupMailOnce(url) {
+    if (!mailGate.enabled || startupMailSent || startupStopped) return Promise.resolve({ ok: true, skipped: true })
+    startupMailUrl = String(url || startupMailUrl || '')
+    if (startupMailInFlight || startupMailAttempts >= 4) return Promise.resolve({ ok: true })
+    startupMailInFlight = true
+    startupMailAttempts++
+    return mailGate.sendStartupVerificationEmail(startupMailUrl)
+      .then((res) => {
+        if (res && res.ok) {
+          startupMailSent = true
+          if (startupMailFallbackTimer) { clearTimeout(startupMailFallbackTimer); startupMailFallbackTimer = null }
+          return { ok: true }
+        }
+        if (!startupStopped && startupMailAttempts < 4) {
+          startupMailTimer = setTimeout(() => { startupMailTimer = null; sendStartupMailOnce(startupMailUrl) }, 30000)
+          if (typeof startupMailTimer.unref === 'function') startupMailTimer.unref()
+        }
+        return { ok: true } // handled internally; tell tunnel manager not to schedule its own duplicate retry
+      })
+      .catch(() => ({ ok: true }))
+      .finally(() => { startupMailInFlight = false })
   }
 
   const tunnelManager = createTunnelManager({
     logger: ctx.logger || { warn: () => {} },
     getOriginUrl: () => (proxyState.port ? `http://127.0.0.1:${proxyState.port}` : ''),
     getSettings: () => mailGate.getRuntimeTunnelConfig(),
-    sendDomainEmail: async (url) => {
-      const c = buildDomainEmailContent(url)
-      return mailGate.sendMailToReceiver(c)
-    },
+    sendDomainEmail: (url) => sendStartupMailOnce(url),
   })
 
   function syncTunnel() {
@@ -831,6 +846,16 @@ export function apply(ctx, config = {}) {
         proxyState.host = boundHosts.includes('127.0.0.1') ? '127.0.0.1' : (boundHosts[0] || actualHost)
         proxyState.port = typeof addr === 'object' && addr ? addr.port : listenPort
         syncTunnel()
+        if (mailGate.enabled && !startupMailSent) {
+          const fallbackUrl = mailGate.getPublicSettings().domain
+            ? `https://${mailGate.getPublicSettings().domain}/`
+            : `http://127.0.0.1:${proxyState.port}/`
+          startupMailFallbackTimer = setTimeout(() => {
+            startupMailFallbackTimer = null
+            sendStartupMailOnce(fallbackUrl)
+          }, 20000)
+          if (typeof startupMailFallbackTimer.unref === 'function') startupMailFallbackTimer.unref()
+        }
       })
       server.on('error', (err) => {
         const msg = String((err && (err.code || err.message)) || err)
@@ -1027,6 +1052,9 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => {
     return () => {
       disposed = true
+      startupStopped = true
+      if (startupMailTimer) clearTimeout(startupMailTimer)
+      if (startupMailFallbackTimer) clearTimeout(startupMailFallbackTimer)
       tunnelManager.stop()
       mailGate.close()
       clearInterval(sweepInterval)

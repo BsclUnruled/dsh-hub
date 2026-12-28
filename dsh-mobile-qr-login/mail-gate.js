@@ -177,6 +177,7 @@ function buildState(opts, raw) {
     : (raw.__configFile || DEFAULT_CONFIG_FILE)
   const enabled = raw.enabled === true
   const autoTunnel = raw.autoTunnel === true
+  const sessionBoundToBoot = raw.sessionBoundToBoot !== false
   const cloudflaredPath = typeof raw.cloudflaredPath === 'string' ? raw.cloudflaredPath.trim().slice(0, 300) : ''
   const domain = normalizeDomainHost(raw.domain || '')
   const sender = typeof raw.sender === 'string' && raw.sender.trim() ? raw.sender.trim() : (raw.smtp?.user || '').trim()
@@ -230,6 +231,7 @@ function buildState(opts, raw) {
 
   return {
     enabled,
+    sessionBoundToBoot,
     autoTunnel,
     cloudflaredPath,
     domain,
@@ -245,7 +247,7 @@ function buildState(opts, raw) {
     fromName: typeof raw.fromName === 'string' && raw.fromName.trim() ? raw.fromName.trim() : 'DSH Gate',
     cookieSecret,
     cookieEpoch: Number.isInteger(Number(raw.cookieEpoch)) ? Number(raw.cookieEpoch) : 1,
-    cookieMaxAgeSec: Number.isInteger(Number(raw.cookieMaxAgeSec)) && Number(raw.cookieMaxAgeSec) >= 3600 ? Number(raw.cookieMaxAgeSec) : 30 * 24 * 3600,
+    cookieMaxAgeSec: Number.isInteger(Number(raw.cookieMaxAgeSec)) && Number(raw.cookieMaxAgeSec) >= 3600 ? Number(raw.cookieMaxAgeSec) : (sessionBoundToBoot ? 24 * 3600 : 30 * 24 * 3600),
     transporter,
   }
 }
@@ -328,6 +330,8 @@ export function createMailGate(opts) {
   if (!rawPersistCache.sender && current.sender) rawPersistCache.sender = current.sender
   if (!rawPersistCache.receiver && current.recipientEmail) rawPersistCache.receiver = current.recipientEmail
 
+  const bootId = crypto.randomBytes(16).toString('hex')
+  let closed = false
   let currentCode = null
   const sendInFlightRef = { value: false }
   const sendIpLimiter = new RateLimiterMemory({ points: 3, duration: 60, blockDuration: 60 })
@@ -336,6 +340,7 @@ export function createMailGate(opts) {
 
   const publicSettings = () => ({
     enabled: !!current.enabled,
+    sessionBoundToBoot: !!current.sessionBoundToBoot,
     autoTunnel: !!current.autoTunnel,
     cloudflaredPath: current.cloudflaredPath || '',
     domain: current.domain || '',
@@ -351,13 +356,18 @@ export function createMailGate(opts) {
     error: current.error || null,
   })
 
-  const expectedAuthSig = (exp) => hmacB64Url(current.cookieSecret, `gw-auth|${exp}|${current.cookieEpoch}`)
+  const effectiveKey = () => current.sessionBoundToBoot
+    ? crypto.createHmac('sha256', current.cookieSecret).update(`boot-session|${bootId}`).digest('hex')
+    : current.cookieSecret
+  const expectedAuthSig = (exp) => hmacB64Url(effectiveKey(), `gw-auth|${exp}|${current.cookieEpoch}`)
 
   function hasValidAuth(req) {
+    if (closed) return false
     const raw = singleCookie(req.headers.cookie, AUTH_COOKIE)
     if (!raw) return false
     const parts = raw.split('.')
-    if (parts.length !== 3 || parts[0] !== 'v1') return false
+    const ver = current.sessionBoundToBoot ? 'v2' : 'v1'
+    if (parts.length !== 3 || parts[0] !== ver) return false
     const exp = Number(parts[1])
     if (!Number.isInteger(exp) || exp <= Date.now() || exp > Date.now() + 40 * 24 * 3600 * 1000) return false
     return safeEqualText(parts[2], expectedAuthSig(exp))
@@ -365,7 +375,8 @@ export function createMailGate(opts) {
 
   function makeAuthCookie(externalHttps) {
     const exp = Date.now() + current.cookieMaxAgeSec * 1000
-    const value = `v1.${exp}.${expectedAuthSig(exp)}`
+    const ver = current.sessionBoundToBoot ? 'v2' : 'v1'
+    const value = `${ver}.${exp}.${expectedAuthSig(exp)}`
     return serializeCookie(AUTH_COOKIE, value, { maxAgeSec: current.cookieMaxAgeSec, secure: externalHttps, path: '/' })
   }
 
@@ -555,6 +566,45 @@ export function createMailGate(opts) {
       return hasValidAuth(req)
     },
     getPublicSettings: publicSettings,
+    async sendStartupVerificationEmail(publicUrl) {
+      if (!current.transporter) return { ok: false, error: '发信器未就绪' }
+      if (!isValidEmail(current.recipientEmail)) return { ok: false, error: '收件邮箱未配置或无效' }
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0')
+      const expiresAt = Date.now() + CODE_TTL_MS
+      const urlText = String(publicUrl || '').slice(0, 500)
+      let sentOk = false
+      let timeoutTimer = null
+      try {
+        await Promise.race([
+          current.transporter.sendMail({
+            from: { name: current.fromName, address: current.fromEmailAddress },
+            to: current.recipientEmail,
+            subject: `DSH 网关已启动，请验证登录（验证码：${code}）`,
+            text: [
+              'DSH 已重新启动，之前签发的网关验证已失效，请重新验证一次。',
+              '',
+              `访问地址：${urlText}`,
+              `本次启动验证码：${code}（10 分钟内有效，验证一次后即作废）`,
+              '',
+              '如果打开页面时验证码已过期，点击页面上的「发送验证码到机主邮箱」即可获取新验证码。',
+            ].join('\n'),
+            html: `<div style="font-family:system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.7;color:#0f172a;padding:16px"><h3 style="margin:0 0 10px">DSH 已重新启动，请重新验证</h3><p>之前签发的网关验证已失效。本次访问地址：</p><p style="font-size:17px;font-weight:700;word-break:break-all;background:#f1f5f9;padding:10px;border-radius:8px"><a href="${escapeHtml(urlText)}" style="color:#2563eb;text-decoration:none">${escapeHtml(urlText)}</a></p><p>本次启动验证码（10 分钟内有效，用一次即作废）：</p><p style="font-size:32px;font-weight:700;letter-spacing:6px;margin:12px 0">${code}</p><p style="color:#64748b;font-size:13px">若验证码已过期，打开上方页面点「发送验证码到机主邮箱」获取新码即可。</p></div>`,
+          }),
+          new Promise((_, reject) => { timeoutTimer = setTimeout(() => reject(new Error('startup mail timeout')), 25000); if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref() }),
+        ])
+        sentOk = true
+      } catch (err) {
+        logger.warn?.(`dsh-mobile-qr-login: startup email send failed (${String(err && (err.code || err.message) || 'error').slice(0, 100)})`)
+        sentOk = false
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer)
+      }
+      if (sentOk) {
+        currentCode = { hash: codeDigest(current.cookieSecret, code, expiresAt), expiresAt, attemptsLeft: 5 }
+        return { ok: true }
+      }
+      return { ok: false, error: 'SMTP 发送失败' }
+    },
     updateSettings(input) {
       const body = input && typeof input === 'object' ? input : {}
       const nextRaw = { ...rawPersistCache }
@@ -562,6 +612,7 @@ export function createMailGate(opts) {
       const prevReceiver = current.recipientEmail
 
       if (typeof body.enabled === 'boolean') nextRaw.enabled = body.enabled
+      if (typeof body.sessionBoundToBoot === 'boolean') nextRaw.sessionBoundToBoot = body.sessionBoundToBoot
       if (typeof body.autoTunnel === 'boolean') nextRaw.autoTunnel = body.autoTunnel
       if (typeof body.cloudflaredPath === 'string') nextRaw.cloudflaredPath = body.cloudflaredPath.trim().slice(0, 300)
       if (typeof body.sender === 'string') {
@@ -686,6 +737,7 @@ export function createMailGate(opts) {
       }
     },
     close() {
+      closed = true
       currentCode = null
       try { current.transporter?.close?.() } catch {}
     },
