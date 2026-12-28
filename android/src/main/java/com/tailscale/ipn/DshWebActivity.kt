@@ -873,7 +873,7 @@ class DshWebActivity : ComponentActivity() {
             super.onReceivedError(view, request, error)
             if (request?.isForMainFrame != true) return
             val code = error?.errorCode ?: return
-            if (code == WebViewClient.ERROR_ABORTED) return
+            if (code == -3) return // net::ERR_ABORTED (-3); WebViewClient has no ERROR_ABORTED constant
             val failing = request.url?.toString()
             val cur = webViewSafeUrl()
             // Only auto-retry if initial page never rendered; never reload a working page on transient errors.
