@@ -28,6 +28,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -68,7 +69,6 @@ class DshWebActivity : ComponentActivity() {
   companion object {
     const val PREFS = "dsh_hub_state"
     const val KEY_SERVER_BASE = "server_base"
-    const val KEY_PAGES_URL = "github_pages_url"
     const val KEY_AUTH_COOKIES = "saved_auth_cookies_json"
     const val KEY_COOKIE_HASH = "cookie_hash"
     const val KEY_COOKIE_ISSUED_AT = "cookie_issued_at"
@@ -77,7 +77,7 @@ class DshWebActivity : ComponentActivity() {
     private const val STATE_NATIVE = 1
     private const val STATE_WEB = 2
     private const val REQ_NOTIFY = 1001
-    private const val MAX_PAGES_TEXT_BYTES = 65536
+    @Volatile private var webViewProxyOverrideCleared = false
   }
 
   private val handler = Handler(Looper.getMainLooper())
@@ -85,7 +85,6 @@ class DshWebActivity : ComponentActivity() {
   private lateinit var webView: WebView
   private lateinit var prefs: android.content.SharedPreferences
   private lateinit var vpnStatusText: TextView
-  private lateinit var pagesInput: EditText
   private lateinit var serverInput: EditText
   private lateinit var tokenInput: EditText
 
@@ -99,9 +98,7 @@ class DshWebActivity : ComponentActivity() {
   private var netProbeText: TextView? = null
   private var probeGen = 0
   private var filePathCallback: ValueCallback<Array<Uri>>? = null
-  private var autoFetchAttempted = false
 
-  @Volatile private var fetchInProgress = false
   @Volatile private var lastPageUrl: String? = null
 
   private val fileChooserLauncher =
@@ -163,8 +160,8 @@ class DshWebActivity : ComponentActivity() {
     }
     ViewCompat.requestApplyInsets(root)
 
-    // Clear legacy WebView SOCKS5 override before any URL is loaded.
-    UserspaceProxy.clearWebViewProxy {}
+    // Clear legacy WebView SOCKS5 override ONCE per process; never reset proxy on resume (resets live sockets).
+    ensureWebViewProxyCleared()
     setupWebView()
     onBackPressedDispatcher.addCallback(
         this,
@@ -182,21 +179,59 @@ class DshWebActivity : ComponentActivity() {
           }
         })
 
-    if (intent?.getBooleanExtra("openNative", false) == true) {
+    val openNative = intent?.getBooleanExtra("openNative", false) == true
+    val restored =
+        if (!openNative && savedInstanceState != null) {
+          try {
+            webView.restoreState(savedInstanceState) != null
+          } catch (_: Exception) {
+            false
+          }
+        } else {
+          false
+        }
+
+    if (restored) {
+      state = STATE_WEB
+      root.removeAllViews()
+      root.addView(
+          webView,
+          FrameLayout.LayoutParams(
+              FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+      lastPageUrl = webViewSafeUrl()
+      plantAuthCookies(serverBase())
+      installDownloadClickHook()
+    } else if (openNative) {
       showNativePage()
     } else if (serverBase().isBlank()) {
       showNativePage()
-      toast("请先填写代理域名、获取域名或扫码登录")
+      toast("请先填写代理域名或扫码登录")
     } else {
       showSplash()
     }
     startCookieWatcher()
-    handler.postDelayed({ if (serverBase().isBlank()) maybeAutoFetchDomain() }, 800)
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    try {
+      if (::webView.isInitialized && webViewSafeUrl() != null) {
+        webView.saveState(outState)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun ensureWebViewProxyCleared() {
+    if (webViewProxyOverrideCleared) return
+    webViewProxyOverrideCleared = true
+    UserspaceProxy.clearWebViewProxy {}
   }
 
   override fun onResume() {
     super.onResume()
-    UserspaceProxy.clearWebViewProxy {}
+    // Keep existing WebView, WebSocket and page state intact across background/foreground switches.
+    ensureWebViewProxyCleared()
     checkCookieState()
   }
 
@@ -299,7 +334,7 @@ class DshWebActivity : ComponentActivity() {
   private fun showSplash() {
     splashRunnable?.let { handler.removeCallbacks(it) }
     state = STATE_SPLASH
-    UserspaceProxy.clearWebViewProxy {}
+    ensureWebViewProxyCleared()
 
     val container = LinearLayout(this)
     container.orientation = LinearLayout.VERTICAL
@@ -354,7 +389,7 @@ class DshWebActivity : ComponentActivity() {
         showNativePage()
       } else {
         nativeProgress?.progress = 15
-        netProbeText?.text = "尚未设置有效代理域名：请在下方填写或从 GitHub Pages 获取。"
+        netProbeText?.text = "尚未设置有效代理域名：请在下方手动填写 HTTPS 域名。"
       }
       return
     }
@@ -479,13 +514,12 @@ class DshWebActivity : ComponentActivity() {
       splashProgress?.progress = 25
       splashStatusText?.setTextColor(Color.parseColor("#FCA5A5"))
       splashStatusText?.text =
-          "HTTPS 连接超时（15 秒未连通）\n代理域名可能已失效，可自动尝试从 GitHub Pages 更新。\n\n点击屏幕进入管理页"
+          "HTTPS 连接超时（15 秒未连通）\n代理域名可能已失效，请检查网络或确认隧道运行状态。\n\n点击屏幕进入管理页"
     } else if (state == STATE_NATIVE) {
       nativeProgress?.progress = 20
       netProbeText?.setTextColor(Color.parseColor("#FCA5A5"))
-      netProbeText?.text = "HTTPS 连接超时：当前代理域名未连通，请检查域名或从 GitHub Pages 重新获取。"
+      netProbeText?.text = "HTTPS 连接超时：当前代理域名未连通，请检查域名或隧道状态。"
     }
-    maybeAutoFetchDomain()
   }
 
   // ---------------- Native management page ----------------
@@ -528,34 +562,15 @@ class DshWebActivity : ComponentActivity() {
     netProbeText?.setPadding(0, 0, 0, dp(8))
     rootLayout.addView(netProbeText)
 
-    // Input A: GitHub Pages URL -> auto fetch proxy domain
-    val pagesLabel = TextView(this)
-    pagesLabel.text = "GitHub Pages 地址（自动获取代理域名）"
-    pagesLabel.textSize = 14f
-    pagesLabel.setTextColor(Color.parseColor("#E2E8F0"))
-    pagesLabel.setPadding(0, dp(12), 0, dp(4))
-    rootLayout.addView(pagesLabel)
-
-    pagesInput = makeEditText("https://xxx.github.io/xxx/")
-    pagesInput.setText(prefs.getString(KEY_PAGES_URL, ""))
-    rootLayout.addView(pagesInput)
-
-    rootLayout.addView(
-        makeButton("获取域名", "#0D9488") {
-          val raw = pagesInput.text.toString().trim()
-          if (raw.isNotEmpty()) prefs.edit().putString(KEY_PAGES_URL, raw).apply()
-          fetchProxyDomainFromPages(raw, manual = true)
-        })
-
-    // Input B: manual proxy domain (source of truth)
+    // Direct HTTPS proxy domain input (no external relay)
     val serverLabel = TextView(this)
-    serverLabel.text = "手动填写代理域名"
+    serverLabel.text = "代理域名（HTTPS 固定地址）"
     serverLabel.textSize = 14f
     serverLabel.setTextColor(Color.parseColor("#E2E8F0"))
     serverLabel.setPadding(0, dp(12), 0, dp(4))
     rootLayout.addView(serverLabel)
 
-    serverInput = makeEditText("https://xxxx.trycloudflare.com")
+    serverInput = makeEditText("https://你的代理域名（如 dsh.example.com）")
     serverInput.setText(serverBase())
     rootLayout.addView(serverInput)
 
@@ -568,7 +583,7 @@ class DshWebActivity : ComponentActivity() {
           }
           val base = normalizeProxyBase(raw)
           if (base == null) {
-            toast("域名格式不正确，应为 https://xxxx.trycloudflare.com")
+            toast("域名格式不正确，应填写 https:// 开头的合法域名")
           } else {
             serverInput.setText(base)
             saveServerBase(base)
@@ -605,6 +620,14 @@ class DshWebActivity : ComponentActivity() {
           updateConnectionStatus()
           startProbe()
         })
+    rootLayout.addView(
+        makeButton("减少后台断连设置（电池优化白名单）", "#334155") {
+          try {
+            startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+          } catch (_: Exception) {
+            toast("请在系统设置中手动允许 DSH 后台运行（电池优化设为不限制）")
+          }
+        })
 
     updateConnectionStatus()
     maybeRequestNotificationPermissionOnce()
@@ -636,164 +659,9 @@ class DshWebActivity : ComponentActivity() {
         else "当前模式：HTTPS 直连中（免 VPN）\n当前代理域名：$base"
   }
 
-  // ---------------- GitHub Pages plain-text fetch ----------------
-
-  private fun maybeAutoFetchDomain() {
-    if (autoFetchAttempted) return
-    val pages = prefs.getString(KEY_PAGES_URL, "")?.trim().orEmpty()
-    if (pages.isBlank()) return
-    autoFetchAttempted = true
-    fetchProxyDomainFromPages(pages, manual = false)
-  }
-
-  private fun normalizePagesUrl(raw: String): String? {
-    val t = raw.trim()
-    if (t.isEmpty() || t.any { it.isWhitespace() } || '@' in t) return null
-    val candidate =
-        when {
-          t.startsWith("https://", ignoreCase = true) -> t
-          t.startsWith("http://", ignoreCase = true) -> return null
-          t.contains("://") -> return null
-          else -> "https://$t"
-        }
-    val uri = try { Uri.parse(candidate) } catch (_: Exception) { null } ?: return null
-    if (uri.scheme != "https" || uri.host.isNullOrBlank()) return null
-    return candidate
-  }
-
   private fun openDirectConnection(url: String): HttpURLConnection {
     // Never pass a java.net.Proxy; direct HTTPS only.
     return URL(url).openConnection() as HttpURLConnection
-  }
-
-  private fun fetchProxyDomainFromPages(rawPagesUrl: String, manual: Boolean) {
-    if (fetchInProgress) {
-      if (manual) toast("正在获取域名，请稍候…")
-      return
-    }
-    val validPagesUrl = normalizePagesUrl(rawPagesUrl)
-    if (validPagesUrl == null) {
-      if (manual) toast("GitHub Pages 地址需使用 https:// 且域名合法")
-      return
-    }
-    fetchInProgress = true
-    if (manual) toast("正在从 GitHub Pages 获取代理域名…")
-
-    Thread {
-      var result: String? = null
-      var error: String = "未获取到有效代理域名"
-      try {
-        var current = appendCacheBuster(validPagesUrl)
-        var hops = 0
-        while (hops <= 3) {
-          var conn: HttpURLConnection? = null
-          try {
-            conn = openDirectConnection(current)
-            conn.connectTimeout = 10000
-            conn.readTimeout = 10000
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("Accept", "text/plain, text/*, */*")
-            conn.setRequestProperty("Cache-Control", "no-cache")
-            // SECURITY: never set Cookie, Authorization or token headers on GitHub Pages requests.
-            val code = conn.responseCode
-            if (code in 301..303 || code == 307 || code == 308) {
-              val loc = conn.getHeaderField("Location")
-              val next = loc?.let { runCatching { URL(URL(current), it).toString() }.getOrNull() }
-              if (next.isNullOrBlank() || !next.startsWith("https://", ignoreCase = true)) {
-                error = "GitHub Pages 重定向地址非 HTTPS，已中止"
-                break
-              }
-              current = next
-              hops++
-              continue
-            }
-            if (code !in 200..299) {
-              error = "GitHub Pages 返回 HTTP $code"
-              break
-            }
-            val text = readLimitedUtf8(conn, MAX_PAGES_TEXT_BYTES)
-            val parsed = parseProxyDomainFromText(text)
-            if (parsed != null) result = parsed else error = "页面内容中未找到 *.trycloudflare.com 域名"
-          } catch (e: Exception) {
-            error = "获取失败：" + (e.javaClass.simpleName)
-          } finally {
-            try {
-              conn?.disconnect()
-            } catch (_: Exception) {
-            }
-          }
-          break
-        }
-      } finally {
-        fetchInProgress = false
-      }
-
-      val domain = result
-      runOnUiThread {
-        if (domain != null) {
-          prefs.edit()
-              .putString(KEY_PAGES_URL, validPagesUrl)
-              .apply()
-          saveServerBase(domain)
-          if (::serverInput.isInitialized && state == STATE_NATIVE) {
-            serverInput.setText(domain)
-          }
-          toast("已获取并保存代理域名：$domain")
-          Log.d(TAG, "Proxy domain updated from GitHub Pages: $domain")
-          if (state == STATE_NATIVE || state == STATE_SPLASH) {
-            updateConnectionStatus()
-            startProbe()
-          } else if (state == STATE_WEB && !isCurrentProxyOrigin(webViewSafeUrl())) {
-            enterWeb(domain + "/", forceReload = true)
-          }
-        } else if (manual) {
-          toast(error)
-        } else {
-          Log.w(TAG, "Auto fetch domain failed: $error")
-        }
-      }
-    }.start()
-  }
-
-  private fun appendCacheBuster(url: String): String {
-    val sep = if (url.contains('?')) '&' else '?'
-    return "$url${sep}t=${System.currentTimeMillis()}"
-  }
-
-  private fun readLimitedUtf8(conn: HttpURLConnection, maxBytes: Int): String {
-    val out = java.io.ByteArrayOutputStream()
-    conn.inputStream.use { input ->
-      val buf = ByteArray(4096)
-      var total = 0
-      while (total < maxBytes) {
-        val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
-        if (n < 0) break
-        out.write(buf, 0, n)
-        total += n
-      }
-    }
-    return String(out.toByteArray(), StandardCharsets.UTF_8)
-  }
-
-  private fun parseProxyDomainFromText(body: String): String? {
-    val t = body.trim()
-    if (t.isEmpty()) return null
-    val bare = t.removeSuffix("/").trim()
-    if (Regex("^[a-zA-Z0-9.-]+\\.trycloudflare\\.com$", RegexOption.IGNORE_CASE).matches(bare)) {
-      return normalizeProxyBase(bare)
-    }
-    if (Regex("^https://[a-zA-Z0-9.-]+\\.trycloudflare\\.com/?$", RegexOption.IGNORE_CASE).matches(t)) {
-      return normalizeProxyBase(t)
-    }
-    Regex("https://[a-zA-Z0-9.-]+\\.trycloudflare\\.com", RegexOption.IGNORE_CASE)
-        .find(t)
-        ?.let { return normalizeProxyBase(it.value) }
-    // Fallback to first other valid https hostname if no trycloudflare URL is present.
-    Regex("https://[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", RegexOption.IGNORE_CASE)
-        .find(t)
-        ?.let { return normalizeProxyBase(it.value) }
-    return null
   }
 
   // ---------------- QR scan & token login ----------------
@@ -999,24 +867,30 @@ class DshWebActivity : ComponentActivity() {
 
           override fun onReceivedError(
               view: WebView?,
-              errorCode: Int,
-              description: String?,
-              failingUrl: String?,
+              request: WebResourceRequest?,
+              error: WebResourceError?,
           ) {
-            super.onReceivedError(view, errorCode, description, failingUrl)
-            if (state == STATE_WEB && isCurrentProxyOrigin(failingUrl)) {
-              if (retryCount < 3) {
+            super.onReceivedError(view, request, error)
+            if (request?.isForMainFrame != true) return
+            val code = error?.errorCode ?: return
+            if (code == WebViewClient.ERROR_ABORTED) return
+            val failing = request.url?.toString()
+            val cur = webViewSafeUrl()
+            // Only auto-retry if initial page never rendered; never reload a working page on transient errors.
+            if (state == STATE_WEB && (cur.isNullOrBlank() || cur == "about:blank") && failing != null && isCurrentProxyOrigin(failing)) {
+              if (retryCount < 2) {
                 retryCount++
                 handler.postDelayed(
                     {
                       if (state == STATE_WEB) {
-                        plantAuthCookies(serverBase())
-                        webView.loadUrl(serverBase() + "/")
+                        val nowCur = webViewSafeUrl()
+                        if (nowCur.isNullOrBlank() || nowCur == "about:blank") {
+                          plantAuthCookies(serverBase())
+                          webView.loadUrl(serverBase() + "/")
+                        }
                       }
                     },
-                    4000)
-              } else {
-                maybeAutoFetchDomain()
+                    2000)
               }
             }
           }
